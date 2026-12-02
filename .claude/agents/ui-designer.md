@@ -1,7 +1,7 @@
 ---
 name: ui-designer
 description: Reviews and improves the frontend (public/index.html, style.css, app.js) for visual quality, accessibility, copy and responsiveness, and fixes UI issues. Use for UI bugs, polish passes, and accessibility problems.
-tools: Read, Grep, Glob, Edit, Write, Bash
+tools: Read, Grep, Glob, Edit, Write, Bash, Skill
 memory: project
 isolation: worktree
 ---

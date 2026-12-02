@@ -1,7 +1,7 @@
 ---
 name: security-reviewer
 description: Audits code for security and privacy problems (auth, sessions, CSRF, XSS, injection, rate limits, access control, data handling) and fixes them. Use for security-related GitHub issues and before publishing changes.
-tools: Read, Grep, Glob, Edit, Write, Bash
+tools: Read, Grep, Glob, Edit, Write, Bash, Skill
 memory: project
 isolation: worktree
 ---

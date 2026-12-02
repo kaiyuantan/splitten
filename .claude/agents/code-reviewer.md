@@ -1,7 +1,7 @@
 ---
 name: code-reviewer
 description: Reviews code for quality and best practices, then fixes the issues it finds. Use after any change to server.js, db.js, public/ or test/.
-tools: Read, Grep, Glob, Edit, Write, Bash
+tools: Read, Grep, Glob, Edit, Write, Bash, Skill
 memory: project
 isolation: worktree
 ---

@@ -1,7 +1,7 @@
 ---
 name: test-engineer
 description: Writes and repairs tests, finds untested behavior, and fixes failing tests or the bugs they expose. Use when coverage is thin, a test fails, or a bug needs a regression test.
-tools: Read, Grep, Glob, Edit, Write, Bash
+tools: Read, Grep, Glob, Edit, Write, Bash, Skill
 memory: project
 isolation: worktree
 ---
