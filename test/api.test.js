@@ -433,10 +433,12 @@ test('a non-localhost ALLOWED_HOSTS entry makes the cookie Secure', async () => 
   });
 });
 
-test('COOKIE_SECURE=1 forces Secure, and COOKIE_SECURE=0 turns off the production default', async () => {
-  await withServer({ COOKIE_SECURE: '1' }, async (base) => {
-    assert.match((await sessionCookie(base)).cookie, /; Secure/);
-  });
+test('COOKIE_SECURE=1 (or true/yes/on) forces Secure, and COOKIE_SECURE=0 turns off the production default', async () => {
+  for (const value of ['1', 'true', 'yes', 'on']) {
+    await withServer({ COOKIE_SECURE: value }, async (base) => {
+      assert.match((await sessionCookie(base)).cookie, /; Secure/, value);
+    });
+  }
   await withServer({ NODE_ENV: 'production', COOKIE_SECURE: '0' }, async (base) => {
     assert.doesNotMatch((await sessionCookie(base)).cookie, /Secure/);
   });
@@ -451,7 +453,9 @@ test('X-Forwarded-Proto counts as HTTPS only behind a trusted proxy', async () =
     assert.doesNotMatch((await sessionCookie(base, proto)).cookie, /Secure/);
   });
   await withServer({ TRUST_PROXY: '1' }, async (base) => {
-    assert.match((await sessionCookie(base, proto)).cookie, /; Secure/);
+    const { cookie, hsts } = await sessionCookie(base, proto);
+    assert.match(cookie, /; Secure/);
+    assert.ok(hsts, 'HSTS should be sent for a request the proxy reports as HTTPS');
   });
 });
 

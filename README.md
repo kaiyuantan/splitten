@@ -44,7 +44,7 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 
 This is built to run locally. If you ever put it on the internet, add HTTPS and run it behind a reverse proxy, as described below.
 
-**Upgrading:** cookies used to be `Secure` only when `COOKIE_SECURE=1`. Now they are also `Secure` by default with `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS`. If you already serve the app over plain HTTP on such a host, set `COOKIE_SECURE=0`, or sign-in will not stick.
+**Upgrading:** cookies used to be `Secure` only when `COOKIE_SECURE=1`. Now they are also `Secure` by default with `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS`. If you already serve the app over plain HTTP on such a host, set `COOKIE_SECURE=0`, or sign-in will not stick. The same applies if you run `NODE_ENV=production` locally and open it at `http://localhost`, in any browser that refuses `Secure` cookies there.
 
 ### Running behind a reverse proxy
 

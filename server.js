@@ -94,13 +94,14 @@ const SECURE_BY_DEFAULT =
   process.env.NODE_ENV === 'production' || [...ALLOWED_HOSTS].some((h) => !LOCAL_HOSTS.has(hostnameOf(h)));
 
 // Ugh, deciding "is this HTTPS?" should not be this much work, baka.
-// "false", "no" and "off" count as 0, so COOKIE_SECURE=false does what it says.
-const COOKIE_SECURE_OFF = ['0', 'false', 'no', 'off'].includes(
-  String(process.env.COOKIE_SECURE || '').trim().toLowerCase()
-);
+// "1", "true", "yes" and "on" force Secure; "0", "false", "no" and "off" turn the default off.
+// Anything else is ignored. Unknown values fail toward the default, which is Secure in production.
+const COOKIE_SECURE_VALUE = String(process.env.COOKIE_SECURE || '').trim().toLowerCase();
+const COOKIE_SECURE_ON = ['1', 'true', 'yes', 'on'].includes(COOKIE_SECURE_VALUE);
+const COOKIE_SECURE_OFF = ['0', 'false', 'no', 'off'].includes(COOKIE_SECURE_VALUE);
 
 function isSecureRequest(req) {
-  if (process.env.COOKIE_SECURE === '1' || req.secure) return true;
+  if (COOKIE_SECURE_ON || req.secure) return true;
   return !COOKIE_SECURE_OFF && SECURE_BY_DEFAULT;
 }
 
