@@ -4,4 +4,6 @@ data/
 *.db-shm
 *.db-wal
 .env
-.claude/
+.claude/settings.local.json
+.claude/agent-memory-local/
+.claude/worktrees/
