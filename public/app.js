@@ -7,7 +7,7 @@ const root = document.getElementById('app');
 const amountFmt = new Intl.NumberFormat('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (cents) => `${cents < 0 ? '-' : ''}S$${amountFmt.format(Math.abs(cents) / 100)}`;
 
-const state = { me: null, group: null, groupExists: false, members: [], expenses: [], balance: null };
+const state = { me: null, group: null, groupExists: false, members: [], expenses: [], balance: null, audit: [] };
 
 /* ------------------------------------------------------------------ utils */
 
@@ -94,14 +94,16 @@ async function boot() {
 
 async function refresh() {
   try {
-    const [members, expenses, balance] = await Promise.all([
+    const [members, expenses, balance, audit] = await Promise.all([
       api('/members'),
       api('/expenses'),
       api('/balance'),
+      api('/audit'),
     ]);
     state.members = members.members;
     state.expenses = expenses.expenses;
     state.balance = balance;
+    state.audit = audit.entries;
     renderMain();
   } catch (err) {
     if (err.status === 401) return renderAuth('login');
@@ -253,10 +255,17 @@ function renderMain() {
 
   const people = state.balance.people.map((p) => {
     const text = p.cents > 0 ? `owes you ${money(p.cents)}` : p.cents < 0 ? `you owe ${money(-p.cents)}` : 'settled up';
+    // Someone who left still has money owed either way, so they stay listed with a label.
+    const left = !state.members.some((m) => m.id === p.user_id);
     return h(
       'li',
       { class: 'person' },
-      h('div', {}, h('strong', {}, p.username), h('span', { class: p.cents > 0 ? 'pos' : p.cents < 0 ? 'neg' : 'muted' }, text)),
+      h(
+        'div',
+        {},
+        h('strong', {}, p.username, left ? ' (left the group)' : ''),
+        h('span', { class: p.cents > 0 ? 'pos' : p.cents < 0 ? 'neg' : 'muted' }, text)
+      ),
       p.cents !== 0
         ? h('button', { class: 'btn small', onclick: () => openSettleDialog(p) }, 'Settle up')
         : null
@@ -293,6 +302,8 @@ function renderMain() {
           `Invite code: ${state.group.invite_code}`
         ),
         h('span', { class: 'muted' }, state.me.username),
+        h('button', { class: 'btn small ghost', onclick: openPasswordDialog }, 'Change password'),
+        h('button', { class: 'btn small ghost', onclick: logoutEverywhere }, 'Log out everywhere'),
         h('button', { class: 'btn small ghost', onclick: logout }, 'Sign out')
       )
     ),
@@ -300,29 +311,299 @@ function renderMain() {
       'main',
       { class: 'layout' },
       h(
-        'section',
-        { class: 'card balance' },
-        h('h2', {}, 'Your balance'),
-        h('p', { class: 'net-label' }, netLabel),
-        h('p', { class: `net-figure ${netTone}` }, money(Math.abs(net))),
-        h('p', { class: 'hint' }, 'Balances are only visible to signed-in members of this group.'),
-        people.length ? h('ul', { class: 'people' }, people) : h('p', { class: 'muted' }, 'You are the only member so far. Share the invite code.')
+        'div',
+        { class: 'column' },
+        h(
+          'section',
+          { class: 'card balance' },
+          h('h2', {}, 'Your balance'),
+          h('p', { class: 'net-label' }, netLabel),
+          h('p', { class: `net-figure ${netTone}` }, money(Math.abs(net))),
+          h('p', { class: 'hint' }, 'Balances are only visible to signed-in members of this group.'),
+          people.length ? h('ul', { class: 'people' }, people) : h('p', { class: 'muted' }, 'You are the only member so far. Share the invite code.')
+        ),
+        membersCard()
       ),
       h(
-        'section',
-        { class: 'card expenses' },
+        'div',
+        { class: 'column' },
         h(
-          'div',
-          { class: 'section-head' },
-          h('h2', {}, 'Expenses'),
-          h('button', { class: 'btn primary', onclick: () => openExpenseDialog(null) }, 'Add expense')
+          'section',
+          { class: 'card expenses' },
+          h(
+            'div',
+            { class: 'section-head' },
+            h('h2', {}, 'Expenses'),
+            h('button', { class: 'btn primary', onclick: () => openExpenseDialog(null) }, 'Add expense')
+          ),
+          expenseItems.length
+            ? h('ul', { class: 'expense-list' }, expenseItems)
+            : h('p', { class: 'empty' }, 'No expenses yet. Add the first one.')
         ),
-        expenseItems.length
-          ? h('ul', { class: 'expense-list' }, expenseItems)
-          : h('p', { class: 'empty' }, 'No expenses yet. Add the first one.')
+        activityCard()
       )
     )
   );
+}
+
+/* ------------------------------------------------------------ members + activity */
+
+function formatDateTime(value) {
+  // Server times are UTC text ("2026-12-02 10:00:00") or ISO strings. Show them in the viewer's time.
+  const text = String(value);
+  const d = new Date(text.includes('T') ? text : `${text.replace(' ', 'T')}Z`);
+  return d.toLocaleString('en-SG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function membersCard() {
+  const isOwner = state.group.owner_id === state.me.id;
+  const rows = state.members.map((m) => {
+    const isMe = m.id === state.me.id;
+    const label = `${m.username}${isMe ? ' (you)' : ''}${m.id === state.group.owner_id ? ' · owner' : ''}`;
+    const actions =
+      isOwner && !isMe
+        ? [
+            h('button', { class: 'btn small ghost', onclick: () => transferOwnership(m) }, 'Make owner'),
+            h('button', { class: 'btn small ghost danger', onclick: () => removeMember(m) }, 'Remove'),
+          ]
+        : null;
+    return h('li', { class: 'member' }, h('span', {}, label), h('div', { class: 'row-actions' }, actions));
+  });
+
+  const expiry = state.group.invite_expires_at
+    ? `The invite code expires ${formatDateTime(state.group.invite_expires_at)}.`
+    : 'The invite code does not expire.';
+
+  return h(
+    'section',
+    { class: 'card members' },
+    h('div', { class: 'section-head' }, h('h2', {}, 'Members')),
+    h('ul', { class: 'member-list' }, rows),
+    isOwner
+      ? h(
+          'div',
+          { class: 'stack' },
+          h('p', { class: 'hint' }, expiry),
+          h('button', { class: 'btn', onclick: openRotateDialog }, 'Rotate invite code')
+        )
+      : h(
+          'div',
+          { class: 'stack' },
+          h('p', { class: 'hint' }, 'The owner manages members and the invite code.'),
+          h('button', { class: 'btn', onclick: leaveGroup }, 'Leave group')
+        )
+  );
+}
+
+function activityCard() {
+  const items = state.audit.map((e) =>
+    h(
+      'li',
+      { class: 'activity-item' },
+      h('span', {}, `${e.actor_name}: ${e.summary}`),
+      h('time', { class: 'muted', datetime: e.created_at }, formatDateTime(e.created_at))
+    )
+  );
+  return h(
+    'section',
+    { class: 'card activity' },
+    h('div', { class: 'section-head' }, h('h2', {}, 'Activity')),
+    items.length ? h('ul', { class: 'activity-list' }, items) : h('p', { class: 'muted' }, 'Nothing has happened yet.')
+  );
+}
+
+// A dialog that answers yes or no. Resolves true only when the action button is pressed.
+function askConfirm(title, message, actionLabel) {
+  return new Promise((resolve) => {
+    let yes = false;
+    const dialog = showDialog(
+      title,
+      h(
+        'div',
+        { class: 'stack' },
+        h('p', {}, message),
+        h(
+          'div',
+          { class: 'actions' },
+          h('button', { class: 'btn', type: 'button', onclick: () => dialog.close() }, 'Cancel'),
+          h(
+            'button',
+            {
+              class: 'btn primary',
+              type: 'button',
+              onclick: () => {
+                yes = true;
+                dialog.close();
+              },
+            },
+            actionLabel
+          )
+        )
+      )
+    );
+    dialog.addEventListener('close', () => resolve(yes));
+  });
+}
+
+async function removeMember(m) {
+  const ok = await askConfirm(
+    `Remove ${m.username}?`,
+    `${m.username} loses access straight away and is logged out everywhere. Their past expenses and payments stay, and nobody's balance changes.`,
+    'Remove member'
+  );
+  if (!ok) return;
+  try {
+    await api(`/group/members/${m.id}`, { method: 'DELETE' });
+    await refresh();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function transferOwnership(m) {
+  const ok = await askConfirm(
+    `Make ${m.username} the owner?`,
+    'The new owner can rotate the invite code and remove members. You will lose those powers. You can leave the group after this.',
+    'Make owner'
+  );
+  if (!ok) return;
+  try {
+    await api('/group/owner', { method: 'POST', body: { user_id: m.id } });
+    await boot();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function leaveGroup() {
+  const ok = await askConfirm(
+    `Leave ${state.group.name}?`,
+    'You lose access to this group. Your past expenses and payments stay, and everyone else’s balances stay the same.',
+    'Leave group'
+  );
+  if (!ok) return;
+  try {
+    await api('/group/leave', { method: 'POST' });
+    await boot();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+function openRotateDialog() {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const expiry = h(
+    'select',
+    { id: 'r-exp' },
+    h('option', { value: '0' }, 'Never expires'),
+    h('option', { value: '24' }, 'Expires in 24 hours'),
+    h('option', { value: '168' }, 'Expires in 7 days'),
+    h('option', { value: '720' }, 'Expires in 30 days')
+  );
+  const submit = h('button', { class: 'btn primary', type: 'submit' }, 'Rotate code');
+  const formEl = h(
+    'form',
+    {
+      class: 'stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        error.textContent = '';
+        submit.disabled = true;
+        const hours = Number(expiry.value);
+        try {
+          const r = await api('/group/invite/rotate', { method: 'POST', body: hours ? { expires_in_hours: hours } : {} });
+          state.group.invite_code = r.invite_code;
+          state.group.invite_expires_at = r.invite_expires_at;
+          dialog.close();
+          showNewCode(r);
+          await refresh();
+        } catch (err) {
+          error.textContent = err.message;
+          submit.disabled = false;
+        }
+      },
+    },
+    h('p', { class: 'hint' }, 'The current code stops working straight away. Anyone who has it but has not joined yet will be turned away.'),
+    h('label', { for: 'r-exp' }, 'How long should the new code work?'),
+    expiry,
+    error,
+    submit
+  );
+  const dialog = showDialog('Rotate invite code', formEl);
+}
+
+function showNewCode(r) {
+  const copy = h('button', { class: 'btn', type: 'button' }, 'Copy code');
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(r.invite_code);
+      copy.textContent = 'Copied';
+    } catch {
+      /* clipboard blocked: the code is printed right above anyway */
+    }
+  });
+  const when = r.invite_expires_at ? `Works until ${formatDateTime(r.invite_expires_at)}.` : 'Works until the next rotation.';
+  showDialog(
+    'New invite code',
+    h(
+      'div',
+      { class: 'stack' },
+      h('p', {}, 'Share this code with the person you want to add.'),
+      h('p', { class: 'code-big' }, r.invite_code),
+      h('p', { class: 'hint' }, when),
+      h('div', { class: 'actions' }, copy)
+    )
+  );
+}
+
+function openPasswordDialog() {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const current = h('input', { id: 'pw-cur', type: 'password', autocomplete: 'current-password', required: true, maxlength: 128 });
+  const next = h('input', { id: 'pw-new', type: 'password', autocomplete: 'new-password', required: true, minlength: 8, maxlength: 128 });
+  const submit = h('button', { class: 'btn primary', type: 'submit' }, 'Change password');
+  const formEl = h(
+    'form',
+    {
+      class: 'stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        error.textContent = '';
+        submit.disabled = true;
+        try {
+          await api('/me/password', {
+            method: 'POST',
+            body: { current_password: current.value, new_password: next.value },
+          });
+          dialog.close();
+          alert('Password changed. Your other devices have been logged out.');
+        } catch (err) {
+          error.textContent = err.message;
+          submit.disabled = false;
+        }
+      },
+    },
+    h('p', { class: 'hint' }, 'Every other device is logged out. This one stays signed in. Passwords: 8-128 characters, not containing your username.'),
+    h('label', { for: 'pw-cur' }, 'Current password'),
+    current,
+    h('label', { for: 'pw-new' }, 'New password'),
+    next,
+    error,
+    submit
+  );
+  const dialog = showDialog('Change password', formEl);
+  current.focus();
+}
+
+async function logoutEverywhere() {
+  const ok = await askConfirm(
+    'Log out everywhere?',
+    'You will be signed out on every device, including this one.',
+    'Log out everywhere'
+  );
+  if (!ok) return;
+  await api('/me/sessions/revoke-all', { method: 'POST' }).catch(() => {});
+  state.me = null;
+  renderAuth('login');
 }
 
 function expenseRow(e) {

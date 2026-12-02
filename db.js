@@ -66,7 +66,25 @@ CREATE TABLE IF NOT EXISTS expense_shares (
 );
 
 CREATE INDEX IF NOT EXISTS idx_expenses_group ON expenses(group_id, expense_date);
+
+-- Append-only record of group changes. Written in the same transaction as the change itself.
+-- Summaries must never hold secrets: no invite codes, no password hashes, no tokens.
+CREATE TABLE IF NOT EXISTS audit_log (
+  id            INTEGER PRIMARY KEY,
+  group_id      INTEGER NOT NULL REFERENCES expense_groups(id),
+  actor_user_id INTEGER NOT NULL REFERENCES users(id),
+  action        TEXT NOT NULL,
+  expense_id    INTEGER,
+  summary       TEXT NOT NULL,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_audit_group ON audit_log(group_id, id);
 `);
+
+// Existing databases were created before invite codes could expire. Add the column only if it's missing.
+if (!db.prepare('PRAGMA table_info(expense_groups)').all().some((c) => c.name === 'invite_expires_at')) {
+  db.exec('ALTER TABLE expense_groups ADD COLUMN invite_expires_at INTEGER');
+}
 
 // Run fn inside a transaction. Rolls back if it throws. (Nobody thanks me for this, you know.)
 function tx(fn) {
