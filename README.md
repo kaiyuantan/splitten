@@ -33,15 +33,30 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 | SQL injection | Every query is parameterized; no SQL is built from user input |
 | XSS | All user text is rendered with `textContent`, never `innerHTML`; strict CSP (`default-src 'none'`, scripts and styles from self only) |
 | CSRF | `SameSite=Strict` cookie, plus `Origin` / `Sec-Fetch-Site` checks and JSON-only bodies on every state-changing request |
-| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` and HSTS when served over HTTPS (`COOKIE_SECURE=1`) |
+| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` and HSTS when served over HTTPS, by default when `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS` is set, or always with `COOKIE_SECURE=1` (`COOKIE_SECURE=0` turns off the production default) |
 | Password storage | scrypt with a per-user random salt; constant-time comparison; same work done for unknown usernames |
 | Brute force | Login lockout per address + username and per address; invite-code guesses limited per account; sign-ups throttled per address |
 | DNS rebinding | `Host` header allowlist (localhost only by default; set `ALLOWED_HOSTS=your.domain` to serve elsewhere) |
+| Client address behind a proxy | `TRUST_PROXY` (off by default) makes rate limits use the real client IP from `X-Forwarded-For`. Only set it for a proxy you control |
 | Access control | 401 when logged out, 403 when not in the group, on every data route |
 | Clickjacking and sniffing | `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff`, `no-store` on API responses |
 | Dependencies | One runtime dependency (Express); `npm audit` reports 0 vulnerabilities |
 
-This is built to run locally. If you ever put it on the internet, add HTTPS (and set `COOKIE_SECURE=1`) and run it behind a reverse proxy.
+This is built to run locally. If you ever put it on the internet, add HTTPS and run it behind a reverse proxy, as described below.
+
+### Running behind a reverse proxy
+
+Set `NODE_ENV=production` and `ALLOWED_HOSTS=your.domain`. That makes session cookies `Secure` and sends HSTS by default. Then tell the app how many proxies sit in front of it:
+
+```bash
+TRUST_PROXY=1 NODE_ENV=production ALLOWED_HOSTS=splitten.example.com npm start
+```
+
+- `TRUST_PROXY=1` means one proxy in front (its `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted). Without it, every user looks like the proxy, so the login and sign-up rate limits are shared by everyone.
+- `TRUST_PROXY` also accepts a comma-separated list of proxy addresses or subnets, e.g. `TRUST_PROXY=10.0.0.5,172.16.0.0/12`. Use the list form if the proxy address is fixed.
+- Only set `TRUST_PROXY` when the app is reachable solely through that proxy. If clients can reach the app directly, they can forge `X-Forwarded-For` and dodge the rate limits.
+- An invalid `TRUST_PROXY` value (not a hop count from 1 to 10, or not a valid IP or subnet) stops the server at startup with an error.
+- The proxy must overwrite `X-Forwarded-For` and send `X-Forwarded-Proto: https` itself, rather than passing through what the client sent.
 
 ## Tests
 

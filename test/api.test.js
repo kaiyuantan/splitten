@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'splitten-'));
 process.env.DB_PATH = path.join(tmp, 'test.db');
@@ -283,4 +285,166 @@ test('registration is capped at 10 users', async () => {
   }
   const extra = await client()('POST', '/api/register', { username: 'toomany', password: 'correct horse' });
   assert.equal(extra.status, 403);
+});
+
+// ---- reverse proxy (TRUST_PROXY) and Secure cookies ----
+// These settings are read once at startup, so each case runs server.js as its own process.
+
+function spawnServer(env) {
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    env: {
+      ...process.env,
+      // Blank out anything inherited from the shell so each case controls its own settings.
+      NODE_ENV: '',
+      ALLOWED_HOSTS: '',
+      TRUST_PROXY: '',
+      COOKIE_SECURE: '',
+      DB_PATH: path.join(tmp, `child-${Math.random().toString(36).slice(2)}.db`),
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.output = '';
+  child.stdout.on('data', (d) => (child.output += d));
+  child.stderr.on('data', (d) => (child.output += d));
+  child.exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+  return child;
+}
+
+async function freePort() {
+  return new Promise((resolve) => {
+    const probe = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function startServer(env) {
+  const port = await freePort();
+  const child = spawnServer({ ...env, PORT: String(port) });
+  child.base = `http://127.0.0.1:${port}`;
+  await Promise.race([
+    new Promise((resolve, reject) => {
+      const check = () => {
+        if (child.output.includes('is running')) resolve();
+      };
+      child.stdout.on('data', check);
+      child.exited.then((code) => reject(new Error(`server exited with ${code}: ${child.output}`)));
+    }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('server did not start')), 10000)),
+  ]);
+  return child;
+}
+
+async function withServer(env, fn) {
+  const child = await startServer(env);
+  try {
+    await fn(child.base);
+  } finally {
+    child.kill();
+    await child.exited; // Windows keeps the DB file locked until the process is gone.
+  }
+}
+
+async function send(base, url, body, headers = {}) {
+  const res = await fetch(base + url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  await res.text();
+  return res;
+}
+
+const WRONG_LOGIN = { username: 'alice', password: 'wrong password' };
+
+test('TRUST_PROXY off: X-Forwarded-For is ignored, so rotating it does not escape the rate limit', async () => {
+  await withServer({}, async (base) => {
+    for (let i = 1; i <= 10; i++) {
+      assert.equal((await send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': `203.0.113.${i}` })).status, 401);
+    }
+    // The app still sees one client (the socket address), so the 11th attempt is locked out.
+    assert.equal((await send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': '203.0.113.99' })).status, 429);
+  });
+});
+
+test('TRUST_PROXY=1: X-Forwarded-For identifies the real client', async () => {
+  await withServer({ TRUST_PROXY: '1' }, async (base) => {
+    const from = (ip) => send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': ip });
+    for (let i = 0; i < 10; i++) assert.equal((await from('198.51.100.7')).status, 401);
+    assert.equal((await from('198.51.100.7')).status, 429); // the same client is locked out...
+    assert.equal((await from('198.51.100.8')).status, 401); // ...but a different client is not.
+  });
+});
+
+test('TRUST_PROXY accepts a list of proxy addresses and subnets', async () => {
+  await withServer({ TRUST_PROXY: '10.0.0.0/8, 127.0.0.1' }, async (base) => {
+    const from = (ip) => send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': ip });
+    for (let i = 0; i < 10; i++) assert.equal((await from('198.51.100.7')).status, 401);
+    assert.equal((await from('198.51.100.7')).status, 429);
+    assert.equal((await from('198.51.100.8')).status, 401);
+  });
+});
+
+async function sessionCookie(base, headers = {}) {
+  const res = await send(base, '/api/register', { username: 'erin', password: 'correct horse' }, headers);
+  assert.equal(res.status, 201);
+  return { cookie: res.headers.get('set-cookie'), hsts: res.headers.get('strict-transport-security') };
+}
+
+test('production mode: session cookie is Secure and HSTS is sent', async () => {
+  await withServer({ NODE_ENV: 'production' }, async (base) => {
+    const { cookie, hsts } = await sessionCookie(base);
+    assert.match(cookie, /; Secure/);
+    assert.match(cookie, /HttpOnly/);
+    assert.ok(hsts, 'Strict-Transport-Security should be set');
+  });
+});
+
+test('local development: cookie and HSTS are not Secure by default', async () => {
+  await withServer({}, async (base) => {
+    const { cookie, hsts } = await sessionCookie(base);
+    assert.doesNotMatch(cookie, /Secure/);
+    assert.equal(hsts, null);
+  });
+});
+
+test('a non-localhost ALLOWED_HOSTS entry makes the cookie Secure', async () => {
+  await withServer({ ALLOWED_HOSTS: 'splitten.example' }, async (base) => {
+    assert.match((await sessionCookie(base)).cookie, /; Secure/);
+  });
+});
+
+test('COOKIE_SECURE=1 forces Secure, and COOKIE_SECURE=0 turns off the production default', async () => {
+  await withServer({ COOKIE_SECURE: '1' }, async (base) => {
+    assert.match((await sessionCookie(base)).cookie, /; Secure/);
+  });
+  await withServer({ NODE_ENV: 'production', COOKIE_SECURE: '0' }, async (base) => {
+    assert.doesNotMatch((await sessionCookie(base)).cookie, /Secure/);
+  });
+});
+
+test('X-Forwarded-Proto counts as HTTPS only behind a trusted proxy', async () => {
+  const proto = { 'X-Forwarded-Proto': 'https' };
+  await withServer({}, async (base) => {
+    assert.doesNotMatch((await sessionCookie(base, proto)).cookie, /Secure/);
+  });
+  await withServer({ TRUST_PROXY: '1' }, async (base) => {
+    assert.match((await sessionCookie(base, proto)).cookie, /; Secure/);
+  });
+});
+
+test('bad TRUST_PROXY values stop the server at startup with a clear message', async () => {
+  for (const bad of ['banana', '0', '11', '10.0.0.256', '10.0.0.0/33', '2001:db8::/129', '10.0.0.1,', '1.2.3.4/8/9']) {
+    const child = spawnServer({ TRUST_PROXY: bad, PORT: '0' });
+    const code = await Promise.race([
+      child.exited,
+      new Promise((resolve) => setTimeout(() => resolve('still running'), 10000)),
+    ]);
+    if (code === 'still running') child.kill();
+    assert.notEqual(code, 'still running', `TRUST_PROXY=${bad} should have stopped the server`);
+    assert.notEqual(code, 0, `TRUST_PROXY=${bad} should fail`);
+    assert.match(child.output, /TRUST_PROXY/, `TRUST_PROXY=${bad}`);
+  }
 });
