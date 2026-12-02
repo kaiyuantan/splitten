@@ -395,6 +395,18 @@ test('TRUST_PROXY=1: X-Forwarded-For identifies the real client', async () => {
   });
 });
 
+test('TRUST_PROXY accepts IPv6 and CIDR subnets at startup, and CIDR entries are matched', async () => {
+  await withServer({ TRUST_PROXY: '2001:db8::/32' }, async (base) => {
+    assert.equal((await fetch(base + '/api/me')).status, 401); // running, and logged out
+  });
+  await withServer({ TRUST_PROXY: '127.0.0.0/8' }, async (base) => {
+    const from = (ip) => send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': ip });
+    for (let i = 0; i < 10; i++) assert.equal((await from('198.51.100.7')).status, 401);
+    assert.equal((await from('198.51.100.7')).status, 429);
+    assert.equal((await from('198.51.100.8')).status, 401);
+  });
+});
+
 test('TRUST_PROXY accepts a list of proxy addresses and subnets', async () => {
   await withServer({ TRUST_PROXY: '10.0.0.0/8, 127.0.0.1' }, async (base) => {
     const from = (ip) => send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': ip });
@@ -456,6 +468,10 @@ test('X-Forwarded-Proto counts as HTTPS only behind a trusted proxy', async () =
     const { cookie, hsts } = await sessionCookie(base, proto);
     assert.match(cookie, /; Secure/);
     assert.ok(hsts, 'HSTS should be sent for a request the proxy reports as HTTPS');
+  });
+  // COOKIE_SECURE=0 only switches off the default; it never strips Secure from a real HTTPS request.
+  await withServer({ TRUST_PROXY: '1', COOKIE_SECURE: '0' }, async (base) => {
+    assert.match((await sessionCookie(base, proto)).cookie, /; Secure/);
   });
 });
 

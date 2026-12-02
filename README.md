@@ -44,7 +44,7 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 
 This is built to run locally. If you ever put it on the internet, add HTTPS and run it behind a reverse proxy, as described below.
 
-**Upgrading:** cookies used to be `Secure` only when `COOKIE_SECURE=1`. Now they are also `Secure` by default with `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS`. If you already serve the app over plain HTTP on such a host, set `COOKIE_SECURE=0`, or sign-in will not stick. The same applies if you run `NODE_ENV=production` locally and open it at `http://localhost`, in any browser that refuses `Secure` cookies there.
+**Upgrading:** cookies used to be `Secure` only when `COOKIE_SECURE=1`. Now they are also `Secure` by default with `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS`. If you already serve the app over plain HTTP on such a host, set `COOKIE_SECURE=0`, or sign-in will not stick. The same applies if you run `NODE_ENV=production` locally and open it at `http://localhost`, in any browser that refuses `Secure` cookies there. HSTS (`max-age=31536000; includeSubDomains`) is now also sent by default under the same conditions. Before you upgrade a site whose other subdomains are plain HTTP, read the note in the proxy section below.
 
 ### Running behind a reverse proxy
 
@@ -56,10 +56,10 @@ TRUST_PROXY=1 NODE_ENV=production ALLOWED_HOSTS=splitten.example.com npm start
 
 - `TRUST_PROXY=1` means one proxy in front (its `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted). Without it, every user looks like the proxy, so the login and sign-up rate limits are shared by everyone.
 - The app listens only on `127.0.0.1`, so the proxy must run on the same machine and every connection arrives from loopback. `TRUST_PROXY=1` is the setting to use. The list form (e.g. `TRUST_PROXY=127.0.0.1`) is also accepted, but with this binding it does the same job.
-- Only set `TRUST_PROXY` when the app is reachable solely through that proxy. If clients can reach the app directly, they can forge `X-Forwarded-For` and dodge the rate limits.
-- `TRUST_PROXY=0` or unset turns the setting off. An invalid `TRUST_PROXY` value stops the server at startup with an error. Valid values are a hop count from 1 to 10, or IP addresses and subnets. Subnets must be /8 or narrower for IPv4 and /16 or narrower for IPv6 (for example `10.0.0.0/8` is fine, `10.0.0.0/7` and `0.0.0.0/0` are refused).
+- Only set `TRUST_PROXY` when the app is reachable solely through that proxy. If clients can reach the app directly, they can forge `X-Forwarded-For` and dodge the rate limits. The app binds to `127.0.0.1`, so other accounts on the same machine can still reach it directly. Run it only on a machine you trust.
+- `TRUST_PROXY=0` or unset turns the setting off. An invalid `TRUST_PROXY` value stops the server at startup with an error. Valid values are a hop count from 1 to 10, or IP addresses and subnets. Subnets must be /8 or narrower for IPv4 and /16 or narrower for IPv6 (for example `127.0.0.0/8` is fine, `10.0.0.0/7` and `0.0.0.0/0` are refused).
 - The proxy must append its view of the client to `X-Forwarded-For` (nginx's `$proxy_add_x_forwarded_for` does this) or overwrite it. It must not pass the client's value through unchanged, because that lets a client spoof its address. It must also set `X-Forwarded-Proto` itself, overwriting any value the client sent (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`).
-- The proxy must also forward the client's `Host` header, including any port (for nginx: `proxy_set_header Host $http_host;`). The Host allowlist and the Origin check both compare against it, so the default upstream Host makes every POST fail, and `$host` drops the port, which breaks sites on a non-default port.
+- The proxy must also forward the client's `Host` header, including any port (for nginx: `proxy_set_header Host $http_host;`). The Origin check compares the browser's `Origin` with that header, so the default upstream Host (`127.0.0.1:3000`) makes every POST fail with 403. `$host` drops the port, which breaks sites on a non-default port. The forwarded name must also be listed in `ALLOWED_HOSTS`.
 - HSTS is sent as `max-age=31536000; includeSubDomains`. Serve every subdomain over HTTPS before turning this on.
 - With a non-localhost `ALLOWED_HOSTS`, cookies are `Secure` even over plain HTTP, and browsers drop `Secure` cookies set over HTTP. For plain-HTTP testing on such a host, set `COOKIE_SECURE=0`.
 

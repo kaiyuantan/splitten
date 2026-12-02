@@ -365,7 +365,8 @@ app.post('/api/login', async (req, res) => {
   }
   // Two buckets: per address+username (stops guessing one account) and per address
   // (stops one attacker rotating through usernames).
-  const key = `login:${req.ip}:${username.toLowerCase()}`;
+  // JSON-encoded so an IPv6 address and a username containing ':' can never produce the same key.
+  const key = `login:${JSON.stringify([req.ip, username.toLowerCase()])}`;
   const ipKey = `login-ip:${req.ip}`;
   checkLimit(key);
   checkLimit(ipKey, 40);
