@@ -112,7 +112,7 @@ async function refresh() {
 
 /* ------------------------------------------------------------------ auth */
 
-function renderAuth(mode) {
+function renderAuth(mode, notice) {
   const error = h('p', { class: 'error', role: 'alert' });
   const username = h('input', { id: 'u', name: 'username', autocomplete: 'username', required: true, maxlength: 20 });
   const password = h('input', {
@@ -164,12 +164,24 @@ function renderAuth(mode) {
         { class: 'card auth' },
         h('h1', { class: 'brand' }, 'SplitTen'),
         h('p', { class: 'lede' }, 'Shared expenses for up to ten people'),
+        notice ? h('p', { class: 'hint', role: 'status' }, notice) : null,
         h(
           'div',
           { class: 'tabs', role: 'tablist' },
           h('button', { class: 'tab', role: 'tab', 'aria-selected': String(mode === 'login'), onclick: () => renderAuth('login') }, 'Sign in'),
           h('button', { class: 'tab', role: 'tab', 'aria-selected': String(mode === 'register'), onclick: () => renderAuth('register') }, 'Create account')
         ),
+        // Short version. The README has the full Privacy section.
+        mode === 'register'
+          ? h(
+              'p',
+              { class: 'notice' },
+              h('strong', {}, 'Privacy. '),
+              'We store your username, a scrypt-hashed password, and the expenses you add or share in (description, amount, date, who paid). ' +
+                'Every member of your group sees the full expense list with usernames. Descriptions are free text, so keep personal details out of them. ' +
+                'Your data is kept until you delete your account (Account, then Delete my account). Deleting anonymises you and keeps the expenses, so everyone else’s balances stay correct.'
+            )
+          : null,
         form
       )
     )
@@ -231,7 +243,12 @@ function renderGroupGate() {
             : 'Enter the invite code from a member to see expenses and your balance'
         ),
         form,
-        h('button', { class: 'btn link', onclick: logout }, 'Sign out')
+        h(
+          'div',
+          { class: 'row-actions' },
+          h('button', { class: 'btn link', onclick: openAccountDialog }, 'Account and data'),
+          h('button', { class: 'btn link', onclick: logout }, 'Sign out')
+        )
       )
     )
   );
@@ -293,6 +310,7 @@ function renderMain() {
           `Invite code: ${state.group.invite_code}`
         ),
         h('span', { class: 'muted' }, state.me.username),
+        h('button', { class: 'btn small ghost', onclick: openAccountDialog }, 'Account'),
         h('button', { class: 'btn small ghost', onclick: logout }, 'Sign out')
       )
     ),
@@ -533,6 +551,66 @@ function openExpenseDialog(existing) {
 
   const dialog = showDialog(existing ? 'Edit expense' : 'Add expense', formEl);
   description.focus();
+}
+
+/* ---------------------------------------------------------------- account */
+
+function openAccountDialog() {
+  const dialog = showDialog(
+    'Your account',
+    h(
+      'div',
+      { class: 'stack' },
+      h('p', { class: 'hint' }, `Signed in as ${state.me.username}.`),
+      h('p', {}, 'Download a JSON copy of your account, your group name, and every expense you paid or share in.'),
+      h('a', { class: 'btn', href: '/api/me/export', download: 'splitten-export.json' }, 'Download my data'),
+      h(
+        'p',
+        { class: 'hint' },
+        'Deleting your account signs you out everywhere and removes you from the group. Your name is replaced with a placeholder. ' +
+          'Expenses stay, so other members’ balances stay correct. This cannot be undone.'
+      ),
+      h('button', { class: 'btn danger', onclick: () => { dialog.close(); openDeleteDialog(); } }, 'Delete my account')
+    )
+  );
+}
+
+function openDeleteDialog() {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const password = h('input', { id: 'd-pass', type: 'password', autocomplete: 'current-password', required: true, maxlength: 128 });
+  const submit = h('button', { class: 'btn danger-solid', type: 'submit' }, 'Delete my account');
+
+  const formEl = h(
+    'form',
+    {
+      class: 'stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        error.textContent = '';
+        submit.disabled = true;
+        try {
+          await api('/me', { method: 'DELETE', body: { password: password.value } });
+          dialog.close();
+          state.me = null;
+          state.group = null;
+          renderAuth('login', 'Your account has been deleted.');
+        } catch (err) {
+          error.textContent = err.message;
+          password.value = '';
+          password.focus();
+          submit.disabled = false;
+        }
+      },
+    },
+    h('p', { class: 'hint' }, 'Confirm with your password. You will be signed out on every device, and this cannot be undone.'),
+    h('label', { for: 'd-pass' }, 'Password'),
+    password,
+    error,
+    submit
+  );
+
+  const dialog = showDialog('Delete my account', formEl);
+  password.focus();
 }
 
 function openSettleDialog(person) {

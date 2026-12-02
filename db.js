@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY,
   username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
-  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  deleted_at    TEXT
 );
 
 CREATE TABLE IF NOT EXISTS expense_groups (
@@ -67,6 +68,12 @@ CREATE TABLE IF NOT EXISTS expense_shares (
 
 CREATE INDEX IF NOT EXISTS idx_expenses_group ON expenses(group_id, expense_date);
 `);
+
+// Databases made before account deletion existed have no deleted_at column. Add it once.
+// NULL means "active account". Ugh, migrations. Nobody warned me about this part.
+if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'deleted_at')) {
+  db.exec('ALTER TABLE users ADD COLUMN deleted_at TEXT');
+}
 
 // Run fn inside a transaction. Rolls back if it throws. (Nobody thanks me for this, you know.)
 function tx(fn) {
