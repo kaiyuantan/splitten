@@ -161,7 +161,16 @@ function renderAuth(mode) {
   const submit = h('button', { class: 'btn primary', type: 'submit' }, mode === 'login' ? 'Sign in' : 'Create account');
   // Sign-up only. applySecretBox() decides whether it is shown and required.
   const secretLabel = h('label', { id: 'rs-label', for: 'rs' }, 'Registration secret');
-  const secret = h('input', { id: 'rs', name: 'registration_secret', type: 'password', autocomplete: 'off' });
+  // Password managers shouldn't treat this as the account password, so they're asked to ignore it.
+  const secret = h('input', {
+    id: 'rs',
+    name: 'registration_secret',
+    type: 'password',
+    autocomplete: 'off',
+    'data-lpignore': 'true',
+    'data-1p-ignore': 'true',
+    'data-bwignore': 'true',
+  });
 
   const form = h(
     'form',

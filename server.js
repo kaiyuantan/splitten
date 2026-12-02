@@ -189,8 +189,12 @@ setInterval(() => {
 // transaction, and should log the result with logRemoved only after that transaction has committed.
 // The clock starts at the later of the account's sign-up and the group's creation, so someone who
 // signed up before the group existed still gets the full window to join it.
-function deleteStaleRegistrations() {
+// Before any group exists, only a full list may sweep (whenFull). That keeps the founder safe
+// while they're setting up, and still lets a full list of strangers free its slots.
+function deleteStaleRegistrations({ whenFull = false } = {}) {
   if (registrationExpiryDays() === 0) return [];
+  const groupExists = !!db.prepare('SELECT 1 FROM expense_groups LIMIT 1').get();
+  if (!groupExists && !whenFull) return [];
   const stale = db
     .prepare(
       `SELECT id FROM users
@@ -213,7 +217,9 @@ function deleteStaleRegistrations() {
 // Logged by id rather than username, so names don't end up in log files.
 function logRemoved(ids) {
   for (const id of ids) {
-    console.log(`Removed never-joined account #${id} (older than ${registrationExpiryDays()} day(s)).`);
+    console.log(
+      `Removed never-joined account #${id} (no join within ${registrationExpiryDays()} day(s) of sign-up or group creation).`
+    );
   }
 }
 
@@ -261,7 +267,8 @@ function secretMatches(provided) {
   return crypto.timingSafeEqual(digest(provided.trim()), digest(registrationSecret()));
 }
 
-// Never-joined accounts older than this many days get deleted. 0 turns the cleanup off.
+// Never-joined accounts get deleted once this many days have passed since sign-up or group creation,
+// whichever is later. 0 turns the cleanup off.
 const DEFAULT_EXPIRY_DAYS = 7;
 // Returns the parsed setting, or null when it isn't a plain whole number of days from 0 to 99999.
 // (Strict digits only, so things like "0x7" or "1e1" can't sneak through Number().)
@@ -358,7 +365,7 @@ app.post('/api/register', async (req, res) => {
       // expired slots. Sweep when either applies, before deciding.
       const nameIsTaken = () => db.prepare('SELECT 1 FROM users WHERE username = ?').get(username);
       let { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
-      if (nameIsTaken() || n >= MAX_USERS) reclaimed = deleteStaleRegistrations();
+      if (nameIsTaken() || n >= MAX_USERS) reclaimed = deleteStaleRegistrations({ whenFull: n >= MAX_USERS });
       if (reclaimed.length) {
         ({ n } = db.prepare('SELECT COUNT(*) AS n FROM users').get());
       }

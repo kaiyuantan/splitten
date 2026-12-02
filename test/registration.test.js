@@ -122,13 +122,30 @@ test('with no secret set, sign-up behaves as before', async () => {
   });
 });
 
-test('before any group exists, expired sign-ups still free their slots', async () => {
-  // Otherwise ten strangers could fill the list before the founder creates the group, and nothing
-  // would ever free a slot again.
-  assert.equal((await client()('POST', '/api/register', { username: 'early', password: 'correct horse', registration_secret: SECRET })).status, 201);
+test('before any group exists, the timer leaves sign-ups alone but a full list still frees slots', async () => {
+  const early = await client()('POST', '/api/register', {
+    username: 'early',
+    password: 'correct horse',
+    registration_secret: SECRET,
+  });
+  assert.equal(early.status, 201);
   db.prepare("UPDATE users SET created_at = datetime('now', '-30 days') WHERE username = 'early'").run();
-  assert.equal(purgeStaleRegistrations(), 1);
-  assert.equal(userByName('early'), undefined);
+  // The timer must not touch it: the founder may still be about to create the group.
+  assert.equal(purgeStaleRegistrations(), 0);
+  assert.ok(userByName('early'));
+  // Fill the list with expired accounts. A full list may then reclaim them, so a stranger can't lock
+  // everyone out before the group exists.
+  const count = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  for (let i = count(); i < 10; i++) {
+    db.prepare("INSERT INTO users (username, password_hash, created_at) VALUES (?, 'unused', datetime('now', '-30 days'))").run(`early${i}`);
+  }
+  const r = await client()('POST', '/api/register', {
+    username: 'latecomer',
+    password: 'correct horse',
+    registration_secret: SECRET,
+  });
+  assert.equal(r.status, 201);
+  assert.equal(userByName('early'), undefined, 'expired sign-ups are reclaimed from a full list');
   assert.ok(userByName('olivia'), 'recent sign-ups are untouched');
 });
 
