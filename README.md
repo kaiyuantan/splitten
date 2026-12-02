@@ -35,7 +35,9 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 | CSRF | `SameSite=Strict` cookie, plus `Origin` / `Sec-Fetch-Site` checks and JSON-only bodies on every state-changing request |
 | Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` and HSTS when served over HTTPS (`COOKIE_SECURE=1`) |
 | Password storage | scrypt with a per-user random salt; constant-time comparison; same work done for unknown usernames |
-| Brute force | Login lockout per address + username and per address; invite-code guesses limited per account; sign-ups throttled per address |
+| Brute force | Login lockout per address + username and per address; invite-code guesses limited per account; sign-ups throttled per address (this includes guesses at the registration secret) |
+| Registration abuse | Open sign-up is capped at 10 accounts. Set `REGISTRATION_SECRET` to a long random string and sign-up also needs it (compared in constant time; unset means open, as before). Set `REGISTRATION_EXPIRY_DAYS` (default `7`, `0` = never) so accounts that never joined the group are deleted at startup and hourly, which frees their slots. Members and anyone who created or paid for an expense are never deleted |
+| Username enumeration (accepted risk) | Taken usernames get a 409 "That username is taken.", so a sign-up attempt reveals whether a name exists. This can't be avoided while users pick their own usernames. It is limited by the per-address sign-up throttle, and the login response is identical for unknown and wrong usernames. Keep the registration secret set if you don't want strangers probing |
 | DNS rebinding | `Host` header allowlist (localhost only by default; set `ALLOWED_HOSTS=your.domain` to serve elsewhere) |
 | Access control | 401 when logged out, 403 when not in the group, on every data route |
 | Clickjacking and sniffing | `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff`, `no-store` on API responses |
@@ -49,13 +51,14 @@ This is built to run locally. If you ever put it on the internet, add HTTPS (and
 npm test
 ```
 
-Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, and the 10-user cap.
+Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, and the 10-user cap. `test/registration.test.js` runs in its own server process and covers the registration secret, the config endpoint and the expiry cleanup.
 
 ## API
 
 | Method | Path | Notes |
 | --- | --- | --- |
 | POST | `/api/register`, `/api/login`, `/api/logout` | |
+| GET | `/api/config` | public; only says whether `REGISTRATION_SECRET` is required |
 | GET | `/api/me` | current user and group |
 | POST | `/api/group`, `/api/group/join` | create the group / join with invite code |
 | GET | `/api/members` | group members |

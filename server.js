@@ -181,6 +181,42 @@ setInterval(() => {
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
 }, 60 * 60 * 1000).unref();
 
+// Reclaims the 10 slots: deletes accounts that never joined the group and have been sitting
+// there longer than REGISTRATION_EXPIRY_DAYS, along with their sessions. Members are never
+// deleted, and neither is anyone who created or paid for an expense or appears in a share.
+// The whole thing runs inside one transaction, so nobody can join in the middle of it.
+function purgeStaleRegistrations() {
+  const days = registrationExpiryDays();
+  if (days === 0) return 0;
+  return tx(() => {
+    const stale = db
+      .prepare(
+        `SELECT id FROM users
+          WHERE created_at < datetime('now', ?)
+            AND id NOT IN (SELECT user_id FROM members)
+            AND id NOT IN (SELECT created_by FROM expense_groups)
+            AND id NOT IN (SELECT created_by FROM expenses)
+            AND id NOT IN (SELECT paid_by FROM expenses)
+            AND id NOT IN (SELECT user_id FROM expense_shares)`
+      )
+      .all(`-${days} days`);
+    for (const { id } of stale) {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    }
+    return stale.length;
+  });
+}
+
+// Hourly sweep, same cadence as the session sweep above.
+setInterval(() => {
+  try {
+    purgeStaleRegistrations();
+  } catch (err) {
+    console.error('Registration cleanup failed:', err);
+  }
+}, 60 * 60 * 1000).unref();
+
 function requireObject(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new HttpError(400, 'Expected a JSON object.');
@@ -203,6 +239,32 @@ function randomCode() {
   let code = '';
   for (let i = 0; i < 8; i++) code += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
   return code;
+}
+
+// Optional operator-set registration secret. Read on every call (not cached) so tests can flip it.
+function registrationSecret() {
+  return process.env.REGISTRATION_SECRET || '';
+}
+
+// Constant-time comparison. Both sides get hashed first so they're the same length, which
+// timingSafeEqual insists on. Yes, it's fussy. Yes, it's on purpose. Hmph.
+function secretMatches(provided) {
+  if (typeof provided !== 'string') return false;
+  const digest = (s) => crypto.createHash('sha256').update(s).digest();
+  return crypto.timingSafeEqual(digest(provided), digest(registrationSecret()));
+}
+
+// Never-joined accounts older than this many days get deleted. 0 turns the cleanup off.
+const DEFAULT_EXPIRY_DAYS = 7;
+function registrationExpiryDays() {
+  const raw = String(process.env.REGISTRATION_EXPIRY_DAYS ?? '').trim();
+  if (raw === '') return DEFAULT_EXPIRY_DAYS;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    console.warn(`REGISTRATION_EXPIRY_DAYS must be a whole number of days, using ${DEFAULT_EXPIRY_DAYS}.`);
+    return DEFAULT_EXPIRY_DAYS;
+  }
+  return n;
 }
 
 /* ------------------------------------------------------------- middleware */
@@ -254,8 +316,13 @@ function memberList(groupId) {
 
 /* ------------------------------------------------------------------- auth */
 
+// Public and deliberately tiny: it only tells the UI whether to show the registration secret box.
+app.get('/api/config', (req, res) => {
+  res.json({ registration_secret_required: !!registrationSecret() });
+});
+
 app.post('/api/register', async (req, res) => {
-  const { username, password } = requireObject(req.body);
+  const { username, password, registration_secret: providedSecret } = requireObject(req.body);
   if (typeof username !== 'string' || !/^[A-Za-z0-9_]{3,20}$/.test(username)) {
     throw new HttpError(400, 'Username must be 3-20 letters, numbers or underscores.');
   }
@@ -269,6 +336,10 @@ app.post('/api/register', async (req, res) => {
   const regKey = `register:${req.ip}`;
   checkLimit(regKey, 30);
   recordFailure(regKey);
+  // If the operator set REGISTRATION_SECRET, guesses at it go through the same throttle above.
+  if (registrationSecret() && !secretMatches(providedSecret)) {
+    throw new HttpError(403, 'Registration needs the correct registration secret.');
+  }
   const passwordHash = await hashPassword(password);
   let userId;
   try {
@@ -627,10 +698,12 @@ app.use((err, req, res, next) => {
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || 3000;
+  const removed = purgeStaleRegistrations();
+  if (removed) console.log(`Removed ${removed} expired never-joined account(s).`);
   // Local only. 127.0.0.1, because exposing this to the whole network would be... annoying. For ME to fix.
   app.listen(port, '127.0.0.1', () => {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);
   });
 }
 
-module.exports = { app };
+module.exports = { app, purgeStaleRegistrations };

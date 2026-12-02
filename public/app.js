@@ -7,7 +7,15 @@ const root = document.getElementById('app');
 const amountFmt = new Intl.NumberFormat('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (cents) => `${cents < 0 ? '-' : ''}S$${amountFmt.format(Math.abs(cents) / 100)}`;
 
-const state = { me: null, group: null, groupExists: false, members: [], expenses: [], balance: null };
+const state = {
+  me: null,
+  group: null,
+  groupExists: false,
+  members: [],
+  expenses: [],
+  balance: null,
+  registrationSecretRequired: false,
+};
 
 /* ------------------------------------------------------------------ utils */
 
@@ -78,7 +86,19 @@ function mount(...nodes) {
 
 /* ------------------------------------------------------------------ boot */
 
+// Asks whether sign-up needs the operator's registration secret. If this fails we assume "no",
+// and the server enforces the rule either way, so the worst case is one extra 403.
+async function loadConfig() {
+  try {
+    const cfg = await api('/config');
+    state.registrationSecretRequired = cfg.registration_secret_required === true;
+  } catch {
+    state.registrationSecretRequired = false;
+  }
+}
+
 async function boot() {
+  await loadConfig();
   try {
     const me = await api('/me');
     state.me = me.user;
@@ -125,6 +145,16 @@ function renderAuth(mode) {
     maxlength: 128,
   });
   const submit = h('button', { class: 'btn primary', type: 'submit' }, mode === 'login' ? 'Sign in' : 'Create account');
+  // Only shown on sign-up, and only when the server says the operator set a secret.
+  const showSecret = mode === 'register' && state.registrationSecretRequired;
+  const secret = h('input', {
+    id: 'rs',
+    name: 'registration_secret',
+    type: 'password',
+    autocomplete: 'off',
+    required: true,
+    maxlength: 200,
+  });
 
   const form = h(
     'form',
@@ -135,10 +165,9 @@ function renderAuth(mode) {
         error.textContent = '';
         submit.disabled = true;
         try {
-          await api(mode === 'login' ? '/login' : '/register', {
-            method: 'POST',
-            body: { username: username.value.trim(), password: password.value },
-          });
+          const body = { username: username.value.trim(), password: password.value };
+          if (showSecret) body.registration_secret = secret.value;
+          await api(mode === 'login' ? '/login' : '/register', { method: 'POST', body });
           await boot();
         } catch (err) {
           error.textContent = err.message;
@@ -150,6 +179,8 @@ function renderAuth(mode) {
     username,
     h('label', { for: 'p' }, 'Password'),
     password,
+    showSecret ? h('label', { for: 'rs' }, 'Registration secret') : null,
+    showSecret ? secret : null,
     mode === 'register' ? h('p', { class: 'hint' }, '3-20 letters, numbers or underscores. Password: 8+ characters.') : null,
     error,
     submit
