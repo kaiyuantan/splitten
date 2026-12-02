@@ -450,7 +450,7 @@ test('X-Forwarded-Proto counts as HTTPS only behind a trusted proxy', async () =
 });
 
 test('bad TRUST_PROXY values stop the server at startup with a clear message', async () => {
-  for (const bad of ['banana', '0', '11', '10.0.0.256', '10.0.0.0/33', '2001:db8::/129', '10.0.0.1,', '1.2.3.4/8/9', '0.0.0.0/0', '::/0']) {
+  for (const bad of ['banana', '0', '11', '10.0.0.256', '10.0.0.0/33', '2001:db8::/129', '10.0.0.1,', '1.2.3.4/8/9', '0.0.0.0/0', '0.0.0.0/1', '10.0.0.0/7', '::/0', '2001:db8::/15', 'fe80::1%eth0']) {
     const child = spawnServer({ TRUST_PROXY: bad, PORT: '0' });
     let timer;
     const code = await Promise.race([

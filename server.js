@@ -31,11 +31,14 @@ app.disable('x-powered-by');
 // Any other value stops the server at startup, so a typo can't quietly switch the protection off.
 function isIpOrSubnet(entry) {
   const parts = entry.split('/');
-  if (parts.length > 2 || !net.isIP(parts[0])) return false;
+  if (parts.length > 2 || parts[0].includes('%') || !net.isIP(parts[0])) return false;
   if (parts.length === 1) return true;
-  // A /0 would trust every address, so any client could choose its own X-Forwarded-For. Refuse it.
-  const max = net.isIPv6(parts[0]) ? 128 : 32;
-  return /^\d{1,3}$/.test(parts[1]) && Number(parts[1]) >= 1 && Number(parts[1]) <= max;
+  // Ranges this broad would trust nearly every client's X-Forwarded-For, so they are refused:
+  // IPv4 narrower than /8 and IPv6 narrower than /16 (which covers a /0 catch-all).
+  const isV6 = net.isIPv6(parts[0]);
+  const min = isV6 ? 16 : 8;
+  const max = isV6 ? 128 : 32;
+  return /^\d{1,3}$/.test(parts[1]) && Number(parts[1]) >= min && Number(parts[1]) <= max;
 }
 
 function parseTrustProxy(raw) {
@@ -684,7 +687,7 @@ if (require.main === module) {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);
     if (SECURE_BY_DEFAULT && process.env.COOKIE_SECURE !== '0') {
       console.log(
-        'Session cookies are Secure, so log in over HTTPS. For plain HTTP on a non-localhost name, set COOKIE_SECURE=0.'
+        'Session cookies are Secure, so they only work over HTTPS. For plain-HTTP testing, set COOKIE_SECURE=0.'
       );
     }
   });
