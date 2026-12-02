@@ -255,6 +255,12 @@ function memberList(groupId) {
     .all(groupId);
 }
 
+// Former members still owe or are owed money, so they can be settled with. "History" means they
+// share in, or paid for, some expense in this group.
+function hasHistory(groupId, userId) {
+  return !!db.prepare(`SELECT 1 FROM expense_shares s JOIN expenses e ON e.id = s.expense_id WHERE e.group_id = ? AND (s.user_id = ? OR e.paid_by = ?) LIMIT 1`).get(groupId, userId, userId);
+}
+
 /* ------------------------------------------------------------------- auth */
 
 app.post('/api/register', async (req, res) => {
@@ -413,9 +419,21 @@ app.delete('/api/me', requireAuth, async (req, res) => {
     recordFailure(key);
     throw new HttpError(403, 'Wrong password.');
   }
+  const membership = db.prepare('SELECT group_id FROM members WHERE user_id = ?').get(req.user.id);
   tx(() => {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
     db.prepare('DELETE FROM members WHERE user_id = ?').run(req.user.id);
+    // If that was the last member, nobody living is left to own the group. Its ledger is only
+    // anonymised people now, so remove the group and its history. Otherwise its invite code would
+    // stay valid and nobody could ever create a new group.
+    if (membership) {
+      const { n } = db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?').get(membership.group_id);
+      if (n === 0) {
+        db.prepare('DELETE FROM expense_shares WHERE expense_id IN (SELECT id FROM expenses WHERE group_id = ?)').run(membership.group_id);
+        db.prepare('DELETE FROM expenses WHERE group_id = ?').run(membership.group_id);
+        db.prepare('DELETE FROM expense_groups WHERE id = ?').run(membership.group_id);
+      }
+    }
     // The random hash is not a valid scrypt string, so verifyPassword() always returns false for it.
     db.prepare(`UPDATE users SET username = ?, password_hash = ?, deleted_at = datetime('now') WHERE id = ?`).run(
       `${PLACEHOLDER_PREFIX}${req.user.id}`,
@@ -621,14 +639,18 @@ app.post('/api/expenses', requireMember, (req, res) => {
 
 app.put('/api/expenses/:id', requireMember, (req, res) => {
   const id = parseId(req.params.id);
-  const memberIds = new Set(memberList(req.group.id).map((m) => m.id));
-  const e = parseExpense(req.body, memberIds);
+  const existing = id ? db.prepare('SELECT split_type, paid_by FROM expenses WHERE id = ? AND group_id = ?').get(id, req.group.id) : null;
+  if (!existing) throw new HttpError(404, 'Expense not found.');
+  if (existing.split_type === 'settlement') {
+    throw new HttpError(400, 'Payments cannot be edited. Delete it and add a new one.');
+  }
+  // Current members, plus people already on THIS expense (a former payer or former share holder).
+  // A former member can never be added to a different expense.
+  const allowed = new Set(memberList(req.group.id).map((m) => m.id));
+  allowed.add(existing.paid_by);
+  for (const s of db.prepare('SELECT user_id FROM expense_shares WHERE expense_id = ?').all(id)) allowed.add(s.user_id);
+  const e = parseExpense(req.body, allowed);
   tx(() => {
-    const existing = id && db.prepare('SELECT split_type FROM expenses WHERE id = ? AND group_id = ?').get(id, req.group.id);
-    if (!existing) throw new HttpError(404, 'Expense not found.');
-    if (existing.split_type === 'settlement') {
-      throw new HttpError(400, 'Payments cannot be edited. Delete it and add a new one.');
-    }
     db.prepare(
       `UPDATE expenses SET description = ?, amount_cents = ?, expense_date = ?, paid_by = ?,
               split_type = ?, updated_at = datetime('now')
@@ -654,7 +676,8 @@ app.post('/api/settlements', requireMember, (req, res) => {
   const memberIds = new Set(memberList(req.group.id).map((m) => m.id));
   const from = parseId(body.from_user);
   const to = parseId(body.to_user);
-  if (!from || !to || !memberIds.has(from) || !memberIds.has(to)) throw new HttpError(400, 'Both people must be group members.');
+  const known = (id) => memberIds.has(id) || hasHistory(req.group.id, id);
+  if (!from || !to || !known(from) || !known(to)) throw new HttpError(400, 'Both people must be group members or former members with history here.');
   if (from === to) throw new HttpError(400, 'You cannot pay yourself.');
   if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 1 || body.amount_cents > MAX_AMOUNT_CENTS) {
     throw new HttpError(400, 'Amount must be between 0.01 and 10,000,000.00.');
@@ -699,10 +722,13 @@ app.get('/api/balance', requireMember, (req, res) => {
   const people = members.map((m) => ({ user_id: m.id, username: m.username, cents: owedToMe.get(m.id) || 0 }));
   // A member who deleted their account can still owe or be owed money. Their balance stays on the
   // ledger, so it stays in this list too, under their placeholder name.
-  for (const [userId, cents] of owedToMe) {
-    if (memberIds.has(userId) || userId === me || cents === 0) continue;
-    const former = db.prepare('SELECT username FROM users WHERE id = ?').get(userId);
-    people.push({ user_id: userId, username: former.username, cents });
+  const formerIds = [...owedToMe.keys()].filter((userId) => !memberIds.has(userId) && userId !== me && owedToMe.get(userId) !== 0);
+  if (formerIds.length) {
+    const names = db
+      .prepare(`SELECT id, username FROM users WHERE id IN (${formerIds.map(() => '?').join(', ')})`)
+      .all(...formerIds);
+    const nameById = new Map(names.map((u) => [u.id, u.username]));
+    for (const userId of formerIds) people.push({ user_id: userId, username: nameById.get(userId), cents: owedToMe.get(userId) });
   }
   const net = people.reduce((sum, p) => sum + p.cents, 0);
   res.json({ net_cents: net, people });

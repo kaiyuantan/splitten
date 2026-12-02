@@ -270,10 +270,11 @@ function renderMain() {
 
   const people = state.balance.people.map((p) => {
     const text = p.cents > 0 ? `owes you ${money(p.cents)}` : p.cents < 0 ? `you owe ${money(-p.cents)}` : 'settled up';
+    const former = !state.members.some((m) => m.id === p.user_id);
     return h(
       'li',
       { class: 'person' },
-      h('div', {}, h('strong', {}, p.username), h('span', { class: p.cents > 0 ? 'pos' : p.cents < 0 ? 'neg' : 'muted' }, text)),
+      h('div', {}, h('strong', {}, former ? `${p.username} (left the group)` : p.username), h('span', { class: p.cents > 0 ? 'pos' : p.cents < 0 ? 'neg' : 'muted' }, text)),
       p.cents !== 0
         ? h('button', { class: 'btn small', onclick: () => openSettleDialog(p) }, 'Settle up')
         : null
@@ -401,12 +402,26 @@ function showDialog(title, body) {
 }
 
 function openExpenseDialog(existing) {
-  const memberById = new Map(state.members.map((m) => [m.id, m]));
+  // Former members who are on THIS expense stay in the list, so saving never drops their share
+  // or switches the payer. They can't be added to other expenses.
+  const people = state.members.map((m) => ({ id: m.id, username: m.username, former: false }));
+  if (existing) {
+    const known = new Set(people.map((p) => p.id));
+    const addFormer = (id, username) => {
+      if (known.has(id)) return;
+      known.add(id);
+      people.push({ id, username, former: true });
+    };
+    addFormer(existing.paid_by, existing.paid_by_name);
+    for (const s of existing.shares) addFormer(s.user_id, s.username);
+  }
+  const label = (m) => (m.former ? `${m.username} (left the group)` : m.username);
+  const memberById = new Map(people.map((m) => [m.id, m]));
   const form = {
     type: existing ? existing.split_type : 'equal',
     rows: new Map(),
   };
-  for (const m of state.members) {
+  for (const m of people) {
     const share = existing && existing.shares.find((s) => s.user_id === m.id);
     let value = '';
     if (share && existing.split_type === 'exact') value = centsToInput(share.input_value);
@@ -421,7 +436,7 @@ function openExpenseDialog(existing) {
   const paidBy = h(
     'select',
     { id: 'e-paid' },
-    state.members.map((m) => h('option', { value: m.id, selected: m.id === (existing ? existing.paid_by : state.me.id) }, m.username))
+    people.map((m) => h('option', { value: m.id, selected: m.id === (existing ? existing.paid_by : state.me.id) }, label(m)))
   );
   const typeSelect = h(
     'select',
@@ -460,7 +475,7 @@ function openExpenseDialog(existing) {
 
   function renderParticipants() {
     participants.replaceChildren(
-      ...state.members.map((m) => {
+      ...people.map((m) => {
         const row = form.rows.get(m.id);
         const check = h('input', {
           type: 'checkbox',
@@ -476,7 +491,7 @@ function openExpenseDialog(existing) {
             ? h('input', {
                 class: 'value',
                 inputmode: 'decimal',
-                'aria-label': `${m.username} ${form.type === 'exact' ? 'amount' : 'percent'}`,
+                'aria-label': `${label(m)} ${form.type === 'exact' ? 'amount' : 'percent'}`,
                 placeholder: form.type === 'exact' ? '0.00' : '0',
                 value: row.value,
                 oninput: (ev) => {
@@ -485,7 +500,7 @@ function openExpenseDialog(existing) {
                 },
               })
             : null;
-        return h('div', { class: 'participant' }, h('label', { for: `e-p-${m.id}` }, check, m.username), valueInput, form.type === 'percent' && valueInput ? h('span', { class: 'muted' }, '%') : null);
+        return h('div', { class: 'participant' }, h('label', { for: `e-p-${m.id}` }, check, label(m)),valueInput, form.type === 'percent' && valueInput ? h('span', { class: 'muted' }, '%') : null);
       })
     );
     updateSummary();
@@ -616,8 +631,11 @@ function openDeleteDialog() {
 function openSettleDialog(person) {
   const error = h('p', { class: 'error', role: 'alert' });
   const youOwe = person.cents < 0;
+  // A former member with a balance is not in state.members, so add them as an option.
+  const people = state.members.map((m) => ({ id: m.id, username: m.username, former: false }));
+  if (!people.some((m) => m.id === person.user_id)) people.push({ id: person.user_id, username: person.username, former: true });
   const memberOptions = (selectedId) =>
-    state.members.map((m) => h('option', { value: m.id, selected: m.id === selectedId }, m.username));
+    people.map((m) => h('option', { value: m.id, selected: m.id === selectedId }, m.former ? `${m.username} (left the group)` : m.username));
   const from = h('select', { id: 's-from' }, memberOptions(youOwe ? state.me.id : person.user_id));
   const to = h('select', { id: 's-to' }, memberOptions(youOwe ? person.user_id : state.me.id));
   const amount = h('input', { id: 's-amt', required: true, inputmode: 'decimal', value: centsToInput(Math.abs(person.cents)) });

@@ -60,6 +60,8 @@ This is built to run locally. If you ever put it on the internet, add HTTPS (and
 
 Accounts are anonymised, not erased. Other members' balances depend on the expense history, so the history stays, and the expense list shows `former_member_<id>` where your name was. Deletion cannot be undone.
 
+**If the last member deletes their account.** When the group has no members left, nobody living owns its ledger, so the group is removed along with its expenses, shares and invite code. The invite code stops working and a new group can be created. Anyone who deletes an account while others are still in the group does not trigger this.
+
 **Downloading your data.** Open *Account*, then *Download my data* (or call `GET /api/me/export`). You get a JSON file with your username and account creation date (never the password hash), your group name, and every expense you paid or share in, with your own share and who paid. It leaves out other people's share amounts.
 
 **Retention.** Your data is kept until you delete your account. There is no automatic expiry. The app runs on your own machine and keeps everything in `data/app.db`. To wipe everything, stop the server and delete the `data/` folder. That deletes every account and expense for the whole group, so do it only when everyone agrees.
