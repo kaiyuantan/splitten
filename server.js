@@ -209,14 +209,6 @@ function purgeStaleRegistrations() {
   });
 }
 
-// Hourly sweep, same cadence as the session sweep above. Each deletion is logged by name.
-setInterval(() => {
-  try {
-    purgeStaleRegistrations();
-  } catch (err) {
-    console.error('Registration cleanup failed:', err);
-  }
-}, 60 * 60 * 1000).unref();
 
 function requireObject(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -713,6 +705,15 @@ if (require.main === module) {
   } catch (err) {
     console.error('Startup registration cleanup failed:', err);
   }
+  // Hourly sweep, same cadence as the session sweep. Only started with the server, so merely
+  // requiring this module (as the tests do) never touches the database on a timer.
+  setInterval(() => {
+    try {
+      purgeStaleRegistrations();
+    } catch (err) {
+      console.error('Registration cleanup failed:', err);
+    }
+  }, 60 * 60 * 1000).unref();
   // Local only. 127.0.0.1, because exposing this to the whole network would be... annoying. For ME to fix.
   app.listen(port, '127.0.0.1', () => {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);
