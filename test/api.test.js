@@ -198,6 +198,83 @@ test('repeated failed logins get locked out (429)', async () => {
   assert.equal((await attacker('POST', '/api/login', { username: 'alice', password: 'correct horse' })).status, 429);
 });
 
+// ---- security hardening ----
+
+test('security headers are set and the session cookie is locked down', async () => {
+  const res = await fetch(base + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'bob', password: 'correct horse' }),
+  });
+  assert.equal(res.status, 200);
+  const cookie = res.headers.get('set-cookie');
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /SameSite=Strict/);
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const csp = res.headers.get('content-security-policy');
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+});
+
+test('cross-origin state-changing requests are rejected', async () => {
+  const send = (headers) =>
+    fetch(base + '/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
+  assert.equal((await send({ Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await send({ Origin: 'null' })).status, 403);
+  assert.equal((await send({ Origin: base })).status, 200); // same origin is fine
+});
+
+test('non-JSON bodies are refused (415)', async () => {
+  const res = await fetch(base + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: 'username=alice&password=x',
+  });
+  assert.equal(res.status, 415);
+});
+
+test('unexpected Host headers are rejected (DNS rebinding)', async () => {
+  const http = require('node:http');
+  const status = await new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port: server.address().port, path: '/api/me', headers: { Host: 'evil.example' } },
+      (r) => {
+        r.resume();
+        resolve(r.statusCode);
+      }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(status, 400);
+});
+
+test('passwords containing the username or exceeding 128 chars are handled', async () => {
+  const r = await client()('POST', '/api/register', { username: 'frank', password: 'my-FRANK-secret' });
+  assert.equal(r.status, 400);
+  const long = await client()('POST', '/api/login', { username: 'bob', password: 'x'.repeat(5000) });
+  assert.equal(long.status, 401);
+});
+
+test('user-supplied text is stored verbatim and never interpreted (SQL / HTML)', async () => {
+  const evil = `x'); DROP TABLE users;-- <img src=x onerror=alert(1)>`;
+  const res = await alice('POST', '/api/expenses', {
+    description: evil,
+    amount_cents: 100,
+    date: '2026-12-02',
+    paid_by: aliceId,
+    split_type: 'equal',
+    splits: [{ user_id: aliceId }],
+  });
+  assert.equal(res.status, 201);
+  const list = await alice('GET', '/api/expenses');
+  assert.ok(list.body.expenses.some((e) => e.description === evil));
+  assert.equal((await alice('GET', '/api/me')).status, 200); // users table still alive
+});
+
 test('registration is capped at 10 users', async () => {
   // alice, bob, carol and dave exist already; add six more, the 11th must fail.
   for (let i = 0; i < 6; i++) {

@@ -31,14 +31,71 @@ app.use((req, res, next) => {
   next();
 });
 
+// Host allowlist: stops DNS-rebinding, where some evil website points its own domain at
+// 127.0.0.1 so the victim's browser talks to this local server. Ugh, the internet is awful.
+// Set ALLOWED_HOSTS=example.com,other.com if you ever serve this from a real hostname.
+const ALLOWED_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  '[::1]',
+  ...(process.env.ALLOWED_HOSTS || '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean),
+]);
+
+function hostnameOf(hostHeader) {
+  const m = String(hostHeader || '').toLowerCase().match(/^(\[[^\]]+\]|[^:]+)(?::\d+)?$/);
+  return m ? m[1] : '';
+}
+
+app.use((req, res, next) => {
+  if (!ALLOWED_HOSTS.has(hostnameOf(req.headers.host))) {
+    return res.status(400).json({ error: 'Unexpected Host header.' });
+  }
+  next();
+});
+
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+      "font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
   );
+  if (res.req.secure || process.env.COOKIE_SECURE === '1') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
+// CSRF defence in depth, on top of SameSite=Strict cookies: any state-changing request
+// must come from this very site (Origin / Sec-Fetch-Site) and, if it has a body, be JSON.
+app.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const origin = req.headers.origin;
+  if (origin) {
+    let sameHost = false;
+    try {
+      sameHost = new URL(origin).host === req.headers.host;
+    } catch {
+      /* malformed Origin counts as cross-origin */
+    }
+    if (!sameHost) return res.status(403).json({ error: 'Cross-origin request blocked.' });
+  }
+  const fetchSite = req.headers['sec-fetch-site'];
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return res.status(403).json({ error: 'Cross-origin request blocked.' });
+  }
+  if (Number(req.headers['content-length'] || 0) > 0 && !req.is('application/json')) {
+    return res.status(415).json({ error: 'Send JSON.' });
+  }
   next();
 });
 
@@ -95,6 +152,8 @@ function recordFailure(key) {
   const list = recent(key);
   list.push(Date.now());
   failures.set(key, list);
+  // Bound memory: if someone floods us with unique keys, drop the oldest one (Map keeps insertion order).
+  if (failures.size > 10000) failures.delete(failures.keys().next().value);
 }
 setInterval(() => {
   for (const key of [...failures.keys()]) recent(key);
@@ -108,11 +167,19 @@ function startSession(res, userId) {
     userId,
     Date.now() + SESSION_MS
   );
-  res.setHeader(
-    'Set-Cookie',
-    `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_MS / 1000}`
-  );
+  res.setHeader('Set-Cookie', `sid=${token}; ${cookieFlags(res)}; Max-Age=${SESSION_MS / 1000}`);
 }
+
+// HttpOnly (no JS access), SameSite=Strict (never sent cross-site), Secure when served over HTTPS.
+function cookieFlags(res) {
+  const secure = res.req.secure || process.env.COOKIE_SECURE === '1';
+  return `HttpOnly; SameSite=Strict; Path=/${secure ? '; Secure' : ''}`;
+}
+
+// Expired sessions get swept hourly, not only when somebody logs in.
+setInterval(() => {
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+}, 60 * 60 * 1000).unref();
 
 function requireObject(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -195,6 +262,13 @@ app.post('/api/register', async (req, res) => {
   if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
     throw new HttpError(400, 'Password must be 8-128 characters.');
   }
+  if (password.toLowerCase().includes(username.toLowerCase())) {
+    throw new HttpError(400, 'Password must not contain your username.');
+  }
+  // Every sign-up attempt counts, so one address can't hammer scrypt or burn all 10 slots.
+  const regKey = `register:${req.ip}`;
+  checkLimit(regKey, 30);
+  recordFailure(regKey);
   const passwordHash = await hashPassword(password);
   let userId;
   try {
@@ -219,14 +293,22 @@ app.post('/api/login', async (req, res) => {
   if (typeof username !== 'string' || typeof password !== 'string') {
     throw new HttpError(400, 'Username and password are required.');
   }
+  // Two buckets: per address+username (stops guessing one account) and per address
+  // (stops one attacker rotating through usernames).
   const key = `login:${req.ip}:${username.toLowerCase()}`;
+  const ipKey = `login-ip:${req.ip}`;
   checkLimit(key);
+  checkLimit(ipKey, 40);
+  const fail = () => {
+    recordFailure(key);
+    recordFailure(ipKey);
+    throw new HttpError(401, 'Wrong username or password.');
+  };
+  // No real password is longer than 128 characters; don't spend scrypt time on a huge one.
+  if (password.length > 128) fail();
   const row = db.prepare('SELECT id, username, password_hash FROM users WHERE username = ?').get(username);
   const ok = await verifyPassword(row ? row.password_hash : DUMMY_HASH, password);
-  if (!row || !ok) {
-    recordFailure(key);
-    throw new HttpError(401, 'Wrong username or password.');
-  }
+  if (!row || !ok) fail();
   failures.delete(key);
   startSession(res, row.id);
   res.json({ user: { id: row.id, username: row.username } });
@@ -235,7 +317,7 @@ app.post('/api/login', async (req, res) => {
 app.post('/api/logout', (req, res) => {
   const token = parseCookies(req.headers.cookie).sid;
   if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
-  res.setHeader('Set-Cookie', 'sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+  res.setHeader('Set-Cookie', `sid=; ${cookieFlags(res)}; Max-Age=0`);
   res.json({ ok: true });
 });
 
@@ -532,7 +614,7 @@ app.get('/api/balance', requireMember, (req, res) => {
 /* ----------------------------------------------------------- static + errors */
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), { dotfiles: 'deny', index: 'index.html' }));
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {

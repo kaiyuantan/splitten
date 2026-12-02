@@ -26,6 +26,23 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 - **Settle up:** record a payment between two members; it cancels out debt.
 - **Balances (the shared action):** balances are only visible to signed-in members of the group. The balance view shows *your own* net balance and what you owe or are owed per person. The API returns 401 when logged out and 403 when logged in but not in the group. (Everyone in the group can see the expense list itself, since anyone can edit it.)
 
+## Security
+
+| Risk | What the app does |
+| --- | --- |
+| SQL injection | Every query is parameterized; no SQL is built from user input |
+| XSS | All user text is rendered with `textContent`, never `innerHTML`; strict CSP (`default-src 'none'`, scripts and styles from self only) |
+| CSRF | `SameSite=Strict` cookie, plus `Origin` / `Sec-Fetch-Site` checks and JSON-only bodies on every state-changing request |
+| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` and HSTS when served over HTTPS (`COOKIE_SECURE=1`) |
+| Password storage | scrypt with a per-user random salt; constant-time comparison; same work done for unknown usernames |
+| Brute force | Login lockout per address + username and per address; invite-code guesses limited per account; sign-ups throttled per address |
+| DNS rebinding | `Host` header allowlist (localhost only by default; set `ALLOWED_HOSTS=your.domain` to serve elsewhere) |
+| Access control | 401 when logged out, 403 when not in the group, on every data route |
+| Clickjacking and sniffing | `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff`, `no-store` on API responses |
+| Dependencies | One runtime dependency (Express); `npm audit` reports 0 vulnerabilities |
+
+This is built to run locally. If you ever put it on the internet, add HTTPS (and set `COOKIE_SECURE=1`) and run it behind a reverse proxy.
+
 ## Tests
 
 ```bash
