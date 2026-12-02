@@ -397,7 +397,11 @@ test('TRUST_PROXY=1: X-Forwarded-For identifies the real client', async () => {
 
 test('TRUST_PROXY accepts IPv6 and CIDR subnets at startup, and CIDR entries are matched', async () => {
   await withServer({ TRUST_PROXY: '2001:db8::/32' }, async (base) => {
-    assert.equal((await fetch(base + '/api/me')).status, 401); // running, and logged out
+    // The client is 127.0.0.1, outside this subnet, so X-Forwarded-For must be ignored (no match).
+    for (let i = 1; i <= 10; i++) {
+      assert.equal((await send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': `2001:db8::${i}` })).status, 401);
+    }
+    assert.equal((await send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': '2001:db8::99' })).status, 429);
   });
   await withServer({ TRUST_PROXY: '127.0.0.0/8' }, async (base) => {
     const from = (ip) => send(base, '/api/login', WRONG_LOGIN, { 'X-Forwarded-For': ip });
@@ -476,7 +480,7 @@ test('X-Forwarded-Proto counts as HTTPS only behind a trusted proxy', async () =
 });
 
 test('bad TRUST_PROXY values stop the server at startup with a clear message', async () => {
-  for (const bad of ['banana', '11', '10.0.0.256', '10.0.0.0/33', '2001:db8::/129', '10.0.0.1,', '1.2.3.4/8/9', '0.0.0.0/0', '0.0.0.0/1', '10.0.0.0/7', '::/0', '::/16', '::ffff:10.0.0.0/96', '2001:db8::/15', 'fe80::1%eth0']) {
+  for (const bad of ['banana', '11', '10.0.0.256', '10.0.0.0/33', '2001:db8::/129', '10.0.0.1,', '1.2.3.4/8/9', '0.0.0.0/0', '0.0.0.0/1', '10.0.0.0/7', '::/0', '::/16', '::ffff:10.0.0.0/96', '::ffff:128.0.0.0/97', '2001:db8::/15', 'fe80::1%eth0']) {
     const child = spawnServer({ TRUST_PROXY: bad, PORT: String(await freePort()) });
     let timer;
     const code = await Promise.race([

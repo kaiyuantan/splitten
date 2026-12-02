@@ -40,11 +40,15 @@ function isIpOrSubnet(entry) {
   const max = isV6 ? 128 : 32;
   const prefix = Number(parts[1]);
   if (!/^\d{1,3}$/.test(parts[1]) || prefix < min || prefix > max) return false;
-  // IPv4 peers show up as IPv6 ::ffff:a.b.c.d. A range covering that space would trust every IPv4 client.
-  if (isV6) {
+  // IPv4 peers show up as IPv6 ::ffff:a.b.c.d. An IPv6 range overlapping that space is only allowed
+  // at /104 or narrower, the IPv4 /8 equivalent. Broader ranges would trust a huge slice of IPv4 clients.
+  if (isV6 && prefix < 104) {
+    const mapped = new net.BlockList();
+    mapped.addSubnet('::ffff:0:0', 96, 'ipv6');
     const block = new net.BlockList();
     block.addSubnet(parts[0], prefix, 'ipv6');
-    if (block.check('::ffff:0:0', 'ipv6')) return false;
+    // Any overlap has either the mapped block's start inside the range, or the range's own address inside the block.
+    if (block.check('::ffff:0:0', 'ipv6') || mapped.check(parts[0], 'ipv6')) return false;
   }
   return true;
 }
