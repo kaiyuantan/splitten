@@ -156,12 +156,14 @@ test('rotating the invite code kills the old one; expiry is enforced; bad expiry
 test('removing a member: owner only, not yourself, not strangers; their sessions die; their history stays', async () => {
   const bobBefore = (await bob('GET', '/api/balance')).body.net_cents;
   assert.equal(bobBefore, 200); // +5.00 from dave, -3.00 to alice
+  const oldCode = code; // the code that was live right before dave is removed
 
   assert.equal((await alice('DELETE', `/api/group/members/${aliceId}`)).status, 400);
   assert.equal((await alice('DELETE', '/api/group/members/999999')).status, 404);
   assert.equal((await alice('DELETE', `/api/group/members/${carolId}`)).status, 404); // registered, not a member
 
-  assert.equal((await alice('DELETE', `/api/group/members/${daveId}`)).status, 200);
+  const removed = await alice('DELETE', `/api/group/members/${daveId}`);
+  assert.equal(removed.status, 200);
 
   // Dave's old session is dead, so he is logged out right away.
   assert.equal((await dave('GET', '/api/me')).status, 401);
@@ -170,6 +172,25 @@ test('removing a member: owner only, not yourself, not strangers; their sessions
   assert.equal((await daveAgain('POST', '/api/login', { username: 'dave', password: 'correct horse' })).status, 200);
   assert.equal((await daveAgain('GET', '/api/balance')).status, 403);
   assert.equal((await daveAgain('GET', '/api/expenses')).status, 403);
+
+  // The invite code changed with the removal: the response carries the fresh code, with no expiry.
+  const fresh = removed.body.invite_code;
+  assert.match(fresh, /^[A-Z2-9]{8}$/);
+  assert.notEqual(fresh, oldCode);
+  assert.equal(removed.body.invite_expires_at, null);
+  issuedCodes.push(fresh);
+  code = fresh;
+
+  // Dave cannot rejoin with the old code, and it stays dead after the removal.
+  assert.equal((await daveAgain('POST', '/api/group/join', { invite_code: oldCode })).status, 404);
+  assert.equal((await dave('POST', '/api/group/join', { invite_code: oldCode })).status, 401);
+
+  // The fresh code works for someone new, so the owner can still add people.
+  const jun = client();
+  await register(jun, 'jun');
+  assert.equal((await jun('POST', '/api/group/join', { invite_code: fresh })).status, 200);
+  assert.equal((await jun('POST', '/api/group/leave', {})).status, 200);
+  assert.equal((await daveAgain('POST', '/api/group/join', { invite_code: oldCode })).status, 404);
 
   // Dave's debt to bob is history, so bob's balance is unchanged.
   assert.equal((await bob('GET', '/api/balance')).body.net_cents, bobBefore);
@@ -288,7 +309,7 @@ test('audit trail: every change is recorded, members can read it, outsiders and 
   const log = await bob('GET', '/api/audit');
   assert.equal(log.status, 200);
   const actions = new Set(log.body.entries.map((e) => e.action));
-  for (const a of ['expense.create', 'expense.update', 'expense.delete', 'payment.create', 'member.join', 'member.remove', 'member.leave', 'invite.rotate', 'owner.transfer']) {
+  for (const a of ['group.create', 'expense.create', 'expense.update', 'expense.delete', 'payment.create', 'member.join', 'member.remove', 'member.leave', 'invite.rotate', 'owner.transfer']) {
     assert.ok(actions.has(a), a);
   }
   assert.ok(log.body.entries.length <= 100);
@@ -302,6 +323,41 @@ test('audit trail: every change is recorded, members can read it, outsiders and 
   assert.equal((await carol('GET', '/api/audit')).status, 403);
   assert.equal((await anon('GET', '/api/audit')).status, 401);
   assert.equal((await dave('GET', '/api/audit')).status, 401); // dave's session was revoked above, so no login at all
+});
+
+test('the group creation is audited, with the group name and no code in it', async () => {
+  // Alice has left the group by now, so the current owner (bob) reads the log.
+  const log = await bob('GET', '/api/audit');
+  assert.equal(log.status, 200);
+  const created = log.body.entries.find((e) => e.action === 'group.create');
+  assert.ok(created, 'no group.create row');
+  assert.equal(created.summary, 'Flat 12B created the group');
+  assert.equal(created.actor_name, 'alice');
+  assert.equal(log.body.entries.filter((e) => e.action === 'group.create').length, 1);
+  assert.ok(!JSON.stringify(log.body).includes(issuedCodes[0]));
+});
+
+test('the audit log keeps only the newest 1000 rows per group', async () => {
+  const groupId = db.prepare('SELECT id FROM expense_groups').get().id;
+  const insert = db.prepare(
+    'INSERT INTO audit_log (group_id, actor_user_id, action, expense_id, summary) VALUES (?, ?, ?, ?, ?)'
+  );
+  // Insert straight through the db handle, so no prune runs until the next real audit write.
+  for (let i = 0; i < 1100; i++) insert.run(groupId, bobId, 'filler', null, `filler ${i}`);
+  assert.ok(db.prepare('SELECT COUNT(*) AS n FROM audit_log WHERE group_id = ?').get(groupId).n > 1000);
+
+  // One real change (the owner rotates the code) writes an audit row, which triggers the prune.
+  assert.equal((await bob('POST', '/api/group/invite/rotate', {})).status, 200);
+
+  const count = db.prepare('SELECT COUNT(*) AS n FROM audit_log WHERE group_id = ?').get(groupId).n;
+  assert.equal(count, 1000);
+  const newest = db.prepare('SELECT action FROM audit_log WHERE group_id = ? ORDER BY id DESC LIMIT 1').get(groupId);
+  assert.equal(newest.action, 'invite.rotate');
+  // The 999 newest fillers survive, so the oldest one left is "filler 101".
+  const oldest = db.prepare("SELECT summary FROM audit_log WHERE group_id = ? AND action = 'filler' ORDER BY id ASC LIMIT 1").get(groupId);
+  assert.equal(oldest.summary, 'filler 101');
+  const fillers = db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE group_id = ? AND action = 'filler'").get(groupId).n;
+  assert.equal(fillers, 999);
 });
 
 test('an existing database without the new column gets it added, and keeps its data', async () => {
