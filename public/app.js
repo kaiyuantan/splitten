@@ -98,11 +98,14 @@ async function loadConfig() {
   }
   // If the Create account form is already on screen and the answer changed, redraw it so the box
   // matches the server. Typed values are carried over.
+  // Not while a sign-up is in flight: its answer would land in the old form and be lost.
   const signUpOpen = document.querySelector('form[data-mode="register"]');
-  if (signUpOpen && before !== state.registrationSecretRequired) {
+  const busy = signUpOpen?.querySelector('button[type="submit"]')?.disabled;
+  if (signUpOpen && !busy && before !== state.registrationSecretRequired) {
     renderAuth('register', '', {
       username: document.getElementById('u')?.value || '',
       password: document.getElementById('p')?.value || '',
+      secret: document.getElementById('rs')?.value || '',
     });
   }
 }
@@ -174,6 +177,7 @@ function renderAuth(mode, notice = '', prefill = {}) {
     type: 'password',
     autocomplete: 'off',
     required: state.registrationSecretRequired === true,
+    value: prefill.secret || '',
   });
 
   const form = h(
@@ -197,7 +201,11 @@ function renderAuth(mode, notice = '', prefill = {}) {
             await loadConfig();
             // Unknown (null) counts as "show the box": a failed config check mustn't strand the user.
             if (state.registrationSecretRequired !== false) {
-              return renderAuth('register', err.message, { username: username.value, password: password.value });
+              return renderAuth('register', err.message, {
+                username: username.value,
+                password: password.value,
+                secret: secret.value,
+              });
             }
           }
           error.textContent = err.message;

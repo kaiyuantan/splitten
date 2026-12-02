@@ -185,10 +185,10 @@ setInterval(() => {
 // there longer than REGISTRATION_EXPIRY_DAYS, along with their sessions. Members are never
 // deleted, and neither is anyone who created or paid for an expense or appears in a share.
 // The whole thing runs inside one transaction, so nobody can join in the middle of it.
-// The deletion itself. Callers must already be inside a transaction (see purgeStaleRegistrations).
+// The deletion itself. Callers must already be inside a transaction, and should log the result
+// with logRemoved only after that transaction has committed.
 function deleteStaleRegistrations() {
-  const days = registrationExpiryDays();
-  if (days === 0) return 0;
+  if (registrationExpiryDays() === 0) return [];
   const stale = db
     .prepare(
       `SELECT id FROM users
@@ -199,18 +199,25 @@ function deleteStaleRegistrations() {
           AND id NOT IN (SELECT paid_by FROM expenses)
           AND id NOT IN (SELECT user_id FROM expense_shares)`
     )
-    .all(`-${days} days`);
+    .all(`-${registrationExpiryDays()} days`);
   for (const { id } of stale) {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
-    // Logged by id rather than username, so names don't end up in log files.
-    console.log(`Removed never-joined account #${id} (older than ${days} day(s)).`);
   }
-  return stale.length;
+  return stale.map((r) => r.id);
+}
+
+// Logged by id rather than username, so names don't end up in log files.
+function logRemoved(ids) {
+  for (const id of ids) {
+    console.log(`Removed never-joined account #${id} (older than ${registrationExpiryDays()} day(s)).`);
+  }
 }
 
 function purgeStaleRegistrations() {
-  return tx(deleteStaleRegistrations);
+  const ids = tx(deleteStaleRegistrations);
+  logRemoved(ids);
+  return ids.length;
 }
 
 
@@ -342,11 +349,13 @@ app.post('/api/register', async (req, res) => {
   }
   const passwordHash = await hashPassword(password);
   let userId;
+  let reclaimed = [];
   try {
     userId = tx(() => {
       let { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
       // Full? Free any expired never-joined slots before turning someone away.
-      if (n >= MAX_USERS && deleteStaleRegistrations() > 0) {
+      if (n >= MAX_USERS) reclaimed = deleteStaleRegistrations();
+      if (reclaimed.length) {
         ({ n } = db.prepare('SELECT COUNT(*) AS n FROM users').get());
       }
       if (n >= MAX_USERS) throw new HttpError(403, `Sorry, all ${MAX_USERS} spots are taken.`);
@@ -359,6 +368,7 @@ app.post('/api/register', async (req, res) => {
     if (/UNIQUE/i.test(String(err.message))) throw new HttpError(409, 'That username is taken.');
     throw err;
   }
+  logRemoved(reclaimed); // only once the transaction has committed
   startSession(res, userId);
   res.status(201).json({ user: { id: userId, username } });
 });
