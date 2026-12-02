@@ -122,6 +122,17 @@ test('with no secret set, sign-up behaves as before', async () => {
   });
 });
 
+test('nothing is swept before a group exists, so the first sign-up is safe', async () => {
+  db.prepare("UPDATE users SET created_at = datetime('now', '-30 days') WHERE username IN ('olivia', 'quinn')").run();
+  try {
+    assert.equal(purgeStaleRegistrations(), 0);
+    assert.ok(userByName('olivia'), 'the founder can still create the group');
+    assert.ok(userByName('quinn'));
+  } finally {
+    db.prepare("UPDATE users SET created_at = datetime('now') WHERE username IN ('olivia', 'quinn')").run();
+  }
+});
+
 test('expired never-joined accounts are removed; members and expense creators survive', async () => {
   const owner = client();
   const milo = client();
@@ -210,6 +221,18 @@ test('a full sign-up list frees expired never-joined slots before refusing', asy
   assert.ok(userByName('newcomer'));
   assert.ok(db.prepare('SELECT 1 FROM users WHERE username LIKE ?').get('pad%') === undefined, 'expired slots were reclaimed');
   assert.ok(userByName('milo'), 'members are never reclaimed');
+});
+
+test('an expired never-joined account does not hold its username', async () => {
+  db.prepare(
+    "INSERT INTO users (username, password_hash, created_at) VALUES ('ghostname', 'unused', datetime('now', '-30 days'))"
+  ).run();
+  const r = await client()('POST', '/api/register', {
+    username: 'ghostname',
+    password: 'correct horse',
+    registration_secret: SECRET,
+  });
+  assert.equal(r.status, 201);
 });
 
 test('wrong secrets count against the per-address sign-up throttle', async () => {

@@ -89,25 +89,24 @@ function mount(...nodes) {
 // Asks whether sign-up needs the operator's registration secret. If this fails the answer is
 // unknown (null): the box still shows, but as optional, so a failed check can't lock anyone out.
 async function loadConfig() {
-  const before = state.registrationSecretRequired;
   try {
     const cfg = await api('/config');
     state.registrationSecretRequired = cfg.registration_secret_required === true;
   } catch {
     state.registrationSecretRequired = null;
   }
-  // If the Create account form is already on screen and the answer changed, redraw it so the box
-  // matches the server. Typed values are carried over.
-  // Not while a sign-up is in flight: its answer would land in the old form and be lost.
-  const signUpOpen = document.querySelector('form[data-mode="register"]');
-  const busy = signUpOpen?.querySelector('button[type="submit"]')?.disabled;
-  if (signUpOpen && !busy && before !== state.registrationSecretRequired) {
-    renderAuth('register', '', {
-      username: document.getElementById('u')?.value || '',
-      password: document.getElementById('p')?.value || '',
-      secret: document.getElementById('rs')?.value || '',
-    });
-  }
+  applySecretBox();
+}
+
+// Shows or hides the sign-up secret box to match the answer. This happens in place, so anything
+// the user has typed or focused is left alone. Unknown (null) shows the box as optional.
+function applySecretBox() {
+  const label = document.getElementById('rs-label');
+  const input = document.getElementById('rs');
+  if (!label || !input) return;
+  label.hidden = state.registrationSecretRequired === false;
+  input.hidden = label.hidden;
+  input.required = state.registrationSecretRequired === true;
 }
 
 async function boot() {
@@ -147,17 +146,9 @@ async function refresh() {
 
 /* ------------------------------------------------------------------ auth */
 
-function renderAuth(mode, notice = '', prefill = {}) {
+function renderAuth(mode) {
   const error = h('p', { class: 'error', role: 'alert' });
-  error.textContent = notice;
-  const username = h('input', {
-    id: 'u',
-    name: 'username',
-    autocomplete: 'username',
-    required: true,
-    maxlength: 20,
-    value: prefill.username || '',
-  });
+  const username = h('input', { id: 'u', name: 'username', autocomplete: 'username', required: true, maxlength: 20 });
   const password = h('input', {
     id: 'p',
     name: 'password',
@@ -166,47 +157,30 @@ function renderAuth(mode, notice = '', prefill = {}) {
     required: true,
     minlength: mode === 'login' ? 1 : 8,
     maxlength: 128,
-    value: prefill.password || '',
   });
   const submit = h('button', { class: 'btn primary', type: 'submit' }, mode === 'login' ? 'Sign in' : 'Create account');
-  // Sign-up only. Hidden when the server says no secret is set; shown (and required) when it is.
-  const showSecret = mode === 'register' && state.registrationSecretRequired !== false;
-  const secret = h('input', {
-    id: 'rs',
-    name: 'registration_secret',
-    type: 'password',
-    autocomplete: 'off',
-    required: state.registrationSecretRequired === true,
-    value: prefill.secret || '',
-  });
+  // Sign-up only. applySecretBox() decides whether it is shown and required.
+  const secretLabel = h('label', { id: 'rs-label', for: 'rs' }, 'Registration secret');
+  const secret = h('input', { id: 'rs', name: 'registration_secret', type: 'password', autocomplete: 'off' });
 
   const form = h(
     'form',
     {
       class: 'stack',
-      'data-mode': mode,
       onsubmit: async (e) => {
         e.preventDefault();
         error.textContent = '';
         submit.disabled = true;
         try {
           const body = { username: username.value.trim(), password: password.value };
-          if (showSecret) body.registration_secret = secret.value;
+          if (mode === 'register') body.registration_secret = secret.value;
           await api(mode === 'login' ? '/login' : '/register', { method: 'POST', body });
           await boot();
         } catch (err) {
-          // The operator may have turned the secret on while this page was open. If so, the box
-          // was never drawn, so re-check the config and redraw the form with the message.
-          if (mode === 'register' && err.status === 403 && !showSecret) {
+          // The operator may have turned the secret on since this page loaded. Re-check the
+          // config; if the box appears, it does so in place and the message tells the user why.
+          if (mode === 'register' && err.status === 403 && state.registrationSecretRequired === false) {
             await loadConfig();
-            // Unknown (null) counts as "show the box": a failed config check mustn't strand the user.
-            if (state.registrationSecretRequired !== false) {
-              return renderAuth('register', err.message, {
-                username: username.value,
-                password: password.value,
-                secret: secret.value,
-              });
-            }
           }
           error.textContent = err.message;
           submit.disabled = false;
@@ -217,8 +191,8 @@ function renderAuth(mode, notice = '', prefill = {}) {
     username,
     h('label', { for: 'p' }, 'Password'),
     password,
-    showSecret ? h('label', { for: 'rs' }, 'Registration secret') : null,
-    showSecret ? secret : null,
+    mode === 'register' ? secretLabel : null,
+    mode === 'register' ? secret : null,
     mode === 'register' ? h('p', { class: 'hint' }, '3-20 letters, numbers or underscores. Password: 8+ characters.') : null,
     error,
     submit
@@ -243,6 +217,7 @@ function renderAuth(mode, notice = '', prefill = {}) {
       )
     )
   );
+  applySecretBox();
   username.focus();
 }
 

@@ -51,7 +51,7 @@ This is built to run locally. If you ever put it on the internet, add HTTPS (and
 npm test
 ```
 
-Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, and the 10-user cap. `test/registration.test.js` runs in its own server process and covers the registration secret, the config endpoint and the expiry cleanup.
+Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, and the 10-user cap. `test/registration.test.js` runs in its own test process and covers the registration secret, the config endpoint and the expiry cleanup.
 
 ## API
 

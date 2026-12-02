@@ -185,10 +185,13 @@ setInterval(() => {
 // there longer than REGISTRATION_EXPIRY_DAYS, along with their sessions. Members are never
 // deleted, and neither is anyone who created or paid for an expense or appears in a share.
 // The whole thing runs inside one transaction, so nobody can join in the middle of it.
-// The deletion itself. Callers must already be inside a transaction, and should log the result
-// with logRemoved only after that transaction has committed.
+// Deletes expired never-joined accounts and returns their ids. Callers must already be inside a
+// transaction, and should log the result with logRemoved only after that transaction has committed.
 function deleteStaleRegistrations() {
   if (registrationExpiryDays() === 0) return [];
+  // Until a group exists nobody can have joined one, so the first sign-up would look expired.
+  // Keep everyone until the group is created.
+  if (!db.prepare('SELECT 1 FROM expense_groups LIMIT 1').get()) return [];
   const stale = db
     .prepare(
       `SELECT id FROM users
@@ -219,7 +222,6 @@ function purgeStaleRegistrations() {
   logRemoved(ids);
   return ids.length;
 }
-
 
 function requireObject(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -352,9 +354,11 @@ app.post('/api/register', async (req, res) => {
   let reclaimed = [];
   try {
     userId = tx(() => {
+      // A name held by an expired never-joined account counts as free, and a full list gives up its
+      // expired slots. Sweep when either applies, before deciding.
+      const nameTaken = db.prepare('SELECT 1 FROM users WHERE username = ?').get(username);
       let { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
-      // Full? Free any expired never-joined slots before turning someone away.
-      if (n >= MAX_USERS) reclaimed = deleteStaleRegistrations();
+      if (nameTaken || n >= MAX_USERS) reclaimed = deleteStaleRegistrations();
       if (reclaimed.length) {
         ({ n } = db.prepare('SELECT COUNT(*) AS n FROM users').get());
       }
