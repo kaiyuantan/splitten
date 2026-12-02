@@ -233,7 +233,7 @@ function requireMember(req, res, next) {
   if (!req.user) return res.status(401).json({ error: 'Please log in.' });
   const group = db
     .prepare(
-      `SELECT g.id, g.name, g.invite_code
+      `SELECT g.id, g.name, g.invite_code, g.invite_expires_at, g.created_by
          FROM members m JOIN expense_groups g ON g.id = m.group_id
         WHERE m.user_id = ?`
     )
@@ -241,6 +241,44 @@ function requireMember(req, res, next) {
   if (!group) return res.status(403).json({ error: 'Join the group first.' });
   req.group = group;
   next();
+}
+
+// The owner is whoever created the group (expense_groups.created_by), or whoever they handed it to.
+function requireOwner(req, res, next) {
+  if (req.group.created_by !== req.user.id) return res.status(403).json({ error: 'Only the group owner can do that.' });
+  next();
+}
+
+// Writes one audit row. Call it INSIDE tx(), so the row commits or rolls back with the change.
+// Never put invite codes, passwords or tokens in a summary.
+function audit(groupId, actorId, action, expenseId, summary) {
+  db.prepare(
+    'INSERT INTO audit_log (group_id, actor_user_id, action, expense_id, summary) VALUES (?, ?, ?, ?, ?)'
+  ).run(groupId, actorId, action, expenseId ?? null, summary);
+}
+
+function centsText(cents) {
+  return `S$${(cents / 100).toFixed(2)}`;
+}
+
+// Someone who has ever been in this group's money history (paid, or owed a share), even if they've left.
+function hasHistory(groupId, userId) {
+  return !!db
+    .prepare(
+      `SELECT 1 FROM expense_shares s JOIN expenses e ON e.id = s.expense_id
+        WHERE e.group_id = ? AND (s.user_id = ? OR e.paid_by = ?) LIMIT 1`
+    )
+    .get(groupId, userId, userId);
+}
+
+// A user in this group right now, or null.
+function memberOf(groupId, userId) {
+  return db
+    .prepare(
+      `SELECT u.id, u.username FROM members m JOIN users u ON u.id = m.user_id
+        WHERE m.group_id = ? AND m.user_id = ?`
+    )
+    .get(groupId, userId);
 }
 
 function memberList(groupId) {
@@ -324,7 +362,7 @@ app.post('/api/logout', (req, res) => {
 app.get('/api/me', requireAuth, (req, res) => {
   const group = db
     .prepare(
-      `SELECT g.id, g.name, g.invite_code
+      `SELECT g.id, g.name, g.invite_code, g.invite_expires_at, g.created_by
          FROM members m JOIN expense_groups g ON g.id = m.group_id
         WHERE m.user_id = ?`
     )
@@ -332,9 +370,57 @@ app.get('/api/me', requireAuth, (req, res) => {
   const groupExists = !!db.prepare('SELECT 1 FROM expense_groups LIMIT 1').get();
   res.json({
     user: req.user,
-    group: group ? { id: group.id, name: group.name, invite_code: group.invite_code } : null,
+    group: group ? groupView(group) : null,
     group_exists: groupExists,
   });
+});
+
+// Shape a group row for the browser. Expiry goes out as ISO text, or null for "never".
+function groupView(g) {
+  return {
+    id: g.id,
+    name: g.name,
+    invite_code: g.invite_code,
+    invite_expires_at: g.invite_expires_at ? new Date(g.invite_expires_at).toISOString() : null,
+    owner_id: g.created_by,
+  };
+}
+
+/* ---------------------------------------------------------------- account */
+
+app.post('/api/me/password', requireAuth, async (req, res) => {
+  const { current_password, new_password } = requireObject(req.body);
+  if (typeof current_password !== 'string' || typeof new_password !== 'string') {
+    throw new HttpError(400, 'Current and new password are required.');
+  }
+  // Same rules as registration.
+  if (new_password.length < 8 || new_password.length > 128) throw new HttpError(400, 'Password must be 8-128 characters.');
+  if (new_password.toLowerCase().includes(req.user.username.toLowerCase())) {
+    throw new HttpError(400, 'Password must not contain your username.');
+  }
+  const key = `password:${req.user.id}`;
+  checkLimit(key, 5);
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+  const ok = current_password.length <= 128 && (await verifyPassword(row.password_hash, current_password));
+  if (!ok) {
+    recordFailure(key);
+    throw new HttpError(403, 'Your current password is wrong.');
+  }
+  const passwordHash = await hashPassword(new_password);
+  // Every OTHER session dies. The one making this request stays logged in.
+  const keepHash = sha256(parseCookies(req.headers.cookie).sid);
+  tx(() => {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, req.user.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(req.user.id, keepHash);
+  });
+  res.json({ ok: true });
+});
+
+// "Log out everywhere": all of this user's sessions, including the current one, plus the cookie.
+app.post('/api/me/sessions/revoke-all', requireAuth, (req, res) => {
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
+  res.setHeader('Set-Cookie', `sid=; ${cookieFlags(res)}; Max-Age=0`);
+  res.json({ ok: true });
 });
 
 /* ------------------------------------------------------------------ group */
@@ -369,8 +455,11 @@ app.post('/api/group/join', requireAuth, (req, res) => {
   const key = `join:${req.user.id}`;
   checkLimit(key, 5);
   const code = typeof invite_code === 'string' ? invite_code.trim().toUpperCase() : '';
-  const group = db.prepare('SELECT id, name, invite_code FROM expense_groups WHERE invite_code = ?').get(code);
-  if (!group) {
+  const group = db
+    .prepare('SELECT id, name, invite_code, invite_expires_at, created_by FROM expense_groups WHERE invite_code = ?')
+    .get(code);
+  // An expired code gets the same answer as a wrong one, so nothing leaks about old codes.
+  if (!group || (group.invite_expires_at && group.invite_expires_at < Date.now())) {
     recordFailure(key);
     throw new HttpError(404, 'That invite code is not valid.');
   }
@@ -381,12 +470,99 @@ app.post('/api/group/join', requireAuth, (req, res) => {
     const { n } = db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?').get(group.id);
     if (n >= MAX_MEMBERS) throw new HttpError(403, `The group is full (${MAX_MEMBERS} members).`);
     db.prepare('INSERT INTO members (user_id, group_id) VALUES (?, ?)').run(req.user.id, group.id);
+    audit(group.id, req.user.id, 'member.join', null, `${req.user.username} joined the group`);
   });
-  res.json({ group: { id: group.id, name: group.name, invite_code: group.invite_code } });
+  res.json({ group: groupView(group) });
 });
 
 app.get('/api/members', requireMember, (req, res) => {
   res.json({ members: memberList(req.group.id) });
+});
+
+// Owner only. Generates a new code, so the old one stops working at once.
+// Optional expires_in_hours (1-720) makes the new code stop working after that long.
+app.post('/api/group/invite/rotate', requireMember, requireOwner, (req, res) => {
+  const body = requireObject(req.body);
+  let hours = null;
+  if (body.expires_in_hours !== undefined && body.expires_in_hours !== null) {
+    if (!Number.isSafeInteger(body.expires_in_hours) || body.expires_in_hours < 1 || body.expires_in_hours > 720) {
+      throw new HttpError(400, 'Expiry must be a whole number of hours, 1 to 720.');
+    }
+    hours = body.expires_in_hours;
+  }
+  const expiresAt = hours ? Date.now() + hours * 60 * 60 * 1000 : null;
+  const code = tx(() => {
+    let fresh = randomCode();
+    // Collisions are practically impossible, but the column is UNIQUE, so check anyway.
+    while (db.prepare('SELECT 1 FROM expense_groups WHERE invite_code = ?').get(fresh)) fresh = randomCode();
+    db.prepare('UPDATE expense_groups SET invite_code = ?, invite_expires_at = ? WHERE id = ?').run(fresh, expiresAt, req.group.id);
+    audit(
+      req.group.id,
+      req.user.id,
+      'invite.rotate',
+      null,
+      hours ? `Rotated the invite code, expires in ${hours} hours` : 'Rotated the invite code, no expiry'
+    );
+    return fresh;
+  });
+  res.json({ invite_code: code, invite_expires_at: expiresAt ? new Date(expiresAt).toISOString() : null });
+});
+
+// Any member except the owner. The owner must hand the group to someone else first.
+// Expense history stays, and balances of the people who remain don't change.
+app.post('/api/group/leave', requireMember, (req, res) => {
+  if (req.group.created_by === req.user.id) {
+    throw new HttpError(409, 'The owner cannot leave. Make another member the owner first.');
+  }
+  tx(() => {
+    db.prepare('DELETE FROM members WHERE user_id = ? AND group_id = ?').run(req.user.id, req.group.id);
+    audit(req.group.id, req.user.id, 'member.leave', null, `${req.user.username} left the group`);
+  });
+  res.json({ ok: true });
+});
+
+// Owner only. Removes the membership and kills that person's sessions everywhere.
+// Their past expenses and payments stay, so nobody else's balance changes.
+app.delete('/api/group/members/:id', requireMember, requireOwner, (req, res) => {
+  const userId = parseId(req.params.id);
+  if (userId === req.user.id) throw new HttpError(400, 'You cannot remove yourself.');
+  tx(() => {
+    const target = userId && memberOf(req.group.id, userId);
+    if (!target) throw new HttpError(404, 'Member not found.');
+    db.prepare('DELETE FROM members WHERE user_id = ? AND group_id = ?').run(userId, req.group.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    audit(req.group.id, req.user.id, 'member.remove', null, `Removed ${target.username} from the group`);
+  });
+  res.json({ ok: true });
+});
+
+// Owner only. Hands ownership to another current member.
+app.post('/api/group/owner', requireMember, requireOwner, (req, res) => {
+  const body = requireObject(req.body);
+  const userId = parseId(body.user_id);
+  if (!userId) throw new HttpError(400, 'Pick a member to hand the group to.');
+  if (userId === req.user.id) throw new HttpError(400, 'You already own the group.');
+  tx(() => {
+    const target = memberOf(req.group.id, userId);
+    if (!target) throw new HttpError(400, 'The new owner must be a group member.');
+    db.prepare('UPDATE expense_groups SET created_by = ? WHERE id = ?').run(userId, req.group.id);
+    audit(req.group.id, req.user.id, 'owner.transfer', null, `Made ${target.username} the group owner`);
+  });
+  res.json({ ok: true });
+});
+
+// Most recent 100 group actions. Members only (the middleware does the 401/403 part).
+app.get('/api/audit', requireMember, (req, res) => {
+  const entries = db
+    .prepare(
+      `SELECT a.id, a.action, a.expense_id, a.summary, a.created_at, u.username AS actor_name
+         FROM audit_log a JOIN users u ON u.id = a.actor_user_id
+        WHERE a.group_id = ?
+        ORDER BY a.id DESC
+        LIMIT 100`
+    )
+    .all(req.group.id);
+  res.json({ entries });
 });
 
 /* --------------------------------------------------------------- expenses */
@@ -524,6 +700,7 @@ app.post('/api/expenses', requireMember, (req, res) => {
         .run(req.group.id, e.description, e.amount, e.date, e.paidBy, e.type, req.user.id).lastInsertRowid
     );
     writeShares(newId, e.shares);
+    audit(req.group.id, req.user.id, 'expense.create', newId, `Added an expense of ${centsText(e.amount)}`);
     return newId;
   });
   res.status(201).json({ id });
@@ -546,14 +723,20 @@ app.put('/api/expenses/:id', requireMember, (req, res) => {
     ).run(e.description, e.amount, e.date, e.paidBy, e.type, id);
     db.prepare('DELETE FROM expense_shares WHERE expense_id = ?').run(id);
     writeShares(id, e.shares);
+    audit(req.group.id, req.user.id, 'expense.update', id, `Edited an expense, now ${centsText(e.amount)}`);
   });
   res.json({ ok: true });
 });
 
 app.delete('/api/expenses/:id', requireMember, (req, res) => {
   const id = parseId(req.params.id);
-  const result = id ? db.prepare('DELETE FROM expenses WHERE id = ? AND group_id = ?').run(id, req.group.id) : { changes: 0 };
-  if (!result.changes) throw new HttpError(404, 'Expense not found.');
+  tx(() => {
+    const existing = id && db.prepare('SELECT amount_cents, split_type FROM expenses WHERE id = ? AND group_id = ?').get(id, req.group.id);
+    if (!existing) throw new HttpError(404, 'Expense not found.');
+    db.prepare('DELETE FROM expenses WHERE id = ? AND group_id = ?').run(id, req.group.id);
+    const kind = existing.split_type === 'settlement' ? 'payment' : 'expense';
+    audit(req.group.id, req.user.id, 'expense.delete', id, `Deleted a ${kind} of ${centsText(existing.amount_cents)}`);
+  });
   res.json({ ok: true });
 });
 
@@ -564,7 +747,9 @@ app.post('/api/settlements', requireMember, (req, res) => {
   const memberIds = new Set(memberList(req.group.id).map((m) => m.id));
   const from = parseId(body.from_user);
   const to = parseId(body.to_user);
-  if (!from || !to || !memberIds.has(from) || !memberIds.has(to)) throw new HttpError(400, 'Both people must be group members.');
+  // Former members can still be settled with, so the debts they left behind can be paid off.
+  const known = (id) => memberIds.has(id) || hasHistory(req.group.id, id);
+  if (!from || !to || !known(from) || !known(to)) throw new HttpError(400, 'Both people must be group members.');
   if (from === to) throw new HttpError(400, 'You cannot pay yourself.');
   if (!Number.isSafeInteger(body.amount_cents) || body.amount_cents < 1 || body.amount_cents > MAX_AMOUNT_CENTS) {
     throw new HttpError(400, 'Amount must be between 0.01 and 10,000,000.00.');
@@ -580,6 +765,7 @@ app.post('/api/settlements', requireMember, (req, res) => {
         .run(req.group.id, body.amount_cents, body.date, from, req.user.id).lastInsertRowid
     );
     writeShares(newId, [{ userId: to, cents: body.amount_cents, input: null }]);
+    audit(req.group.id, req.user.id, 'payment.create', newId, `Recorded a payment of ${centsText(body.amount_cents)}`);
     return newId;
   });
   res.status(201).json({ id });
@@ -607,6 +793,12 @@ app.get('/api/balance', requireMember, (req, res) => {
   const people = memberList(req.group.id)
     .filter((m) => m.id !== me)
     .map((m) => ({ user_id: m.id, username: m.username, cents: owedToMe.get(m.id) || 0 }));
+  // Former members with money still owed either way stay in the total, so leaving never changes it.
+  for (const [id, cents] of owedToMe) {
+    if (cents === 0 || id === me || people.some((p) => p.user_id === id)) continue;
+    const former = db.prepare('SELECT username FROM users WHERE id = ?').get(id);
+    people.push({ user_id: id, username: former.username, cents });
+  }
   const net = people.reduce((sum, p) => sum + p.cents, 0);
   res.json({ net_cents: net, people });
 });

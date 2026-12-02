@@ -143,6 +143,20 @@ h2 { font-size: 16px; }
 .row-actions { display: flex; gap: 4px; }
 .empty { color: var(--ink-3); padding: 32px 0; text-align: center; }
 
+/* ---- members and activity ---- */
+.column { display: grid; gap: 24px; align-content: start; min-width: 0; }
+.member-list, .activity-list { list-style: none; padding: 0; margin: 0 0 16px; }
+.member, .activity-item {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 0; border-top: 1px solid var(--line);
+}
+.member span, .activity-item span { overflow-wrap: anywhere; }
+.activity-item { display: grid; gap: 2px; justify-content: stretch; }
+.activity-list { max-height: 360px; overflow: auto; }
+.activity-item time { font-size: 13px; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.code-big { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 28px; letter-spacing: 0.12em; }
+
 /* ---- dialogs ---- */
 .dialog {
   border: 1px solid var(--line); border-radius: var(--r-panel); padding: 24px;
