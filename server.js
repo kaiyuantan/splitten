@@ -34,7 +34,7 @@ function isIpOrSubnet(entry) {
   if (parts.length > 2 || parts[0].includes('%') || !net.isIP(parts[0])) return false;
   if (parts.length === 1) return true;
   // Ranges this broad would trust nearly every client's X-Forwarded-For, so they are refused:
-  // IPv4 narrower than /8 and IPv6 narrower than /16 (which covers a /0 catch-all).
+  // IPv4 prefixes shorter than /8 and IPv6 prefixes shorter than /16 (which includes a /0 catch-all).
   const isV6 = net.isIPv6(parts[0]);
   const min = isV6 ? 16 : 8;
   const max = isV6 ? 128 : 32;
@@ -93,9 +93,14 @@ const SECURE_BY_DEFAULT =
   process.env.NODE_ENV === 'production' || [...ALLOWED_HOSTS].some((h) => !LOCAL_HOSTS.has(h));
 
 // Ugh, deciding "is this HTTPS?" should not be this much work, baka.
+// "false", "no" and "off" count as 0, so COOKIE_SECURE=false does what it says.
+const COOKIE_SECURE_OFF = ['0', 'false', 'no', 'off'].includes(
+  String(process.env.COOKIE_SECURE || '').trim().toLowerCase()
+);
+
 function isSecureRequest(req) {
   if (process.env.COOKIE_SECURE === '1' || req.secure) return true;
-  return process.env.COOKIE_SECURE !== '0' && SECURE_BY_DEFAULT;
+  return !COOKIE_SECURE_OFF && SECURE_BY_DEFAULT;
 }
 
 function hostnameOf(hostHeader) {
@@ -685,9 +690,9 @@ if (require.main === module) {
   // Local only. 127.0.0.1, because exposing this to the whole network would be... annoying. For ME to fix.
   app.listen(port, '127.0.0.1', () => {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);
-    if (SECURE_BY_DEFAULT && process.env.COOKIE_SECURE !== '0') {
+    if (SECURE_BY_DEFAULT && !COOKIE_SECURE_OFF) {
       console.log(
-        'Session cookies are Secure, so they only work over HTTPS. For plain-HTTP testing, set COOKIE_SECURE=0.'
+        'Session cookies are Secure by default here. Plain-HTTP access to a non-localhost name needs COOKIE_SECURE=0.'
       );
     }
   });

@@ -33,7 +33,7 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 | SQL injection | Every query is parameterized; no SQL is built from user input |
 | XSS | All user text is rendered with `textContent`, never `innerHTML`; strict CSP (`default-src 'none'`, scripts and styles from self only) |
 | CSRF | `SameSite=Strict` cookie, plus `Origin` / `Sec-Fetch-Site` checks and JSON-only bodies on every state-changing request |
-| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` cookies and HSTS are on by default when `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS` is set, and always with `COOKIE_SECURE=1` (`COOKIE_SECURE=0` turns off the default) |
+| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` cookies and HSTS are on by default when `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS` is set, and always with `COOKIE_SECURE=1` (`COOKIE_SECURE=0` or `false` turns off the default) |
 | Password storage | scrypt with a per-user random salt; constant-time comparison; same work done for unknown usernames |
 | Brute force | Login lockout per address + username and per address; invite-code guesses limited per account; sign-ups throttled per address |
 | DNS rebinding | `Host` header allowlist (localhost only by default; set `ALLOWED_HOSTS=your.domain` to serve elsewhere) |

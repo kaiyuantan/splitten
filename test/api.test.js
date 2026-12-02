@@ -437,6 +437,9 @@ test('COOKIE_SECURE=1 forces Secure, and COOKIE_SECURE=0 turns off the productio
   await withServer({ NODE_ENV: 'production', COOKIE_SECURE: '0' }, async (base) => {
     assert.doesNotMatch((await sessionCookie(base)).cookie, /Secure/);
   });
+  await withServer({ NODE_ENV: 'production', COOKIE_SECURE: 'false' }, async (base) => {
+    assert.doesNotMatch((await sessionCookie(base)).cookie, /Secure/);
+  });
 });
 
 test('X-Forwarded-Proto counts as HTTPS only behind a trusted proxy', async () => {
