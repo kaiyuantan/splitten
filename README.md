@@ -39,15 +39,35 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 | SQL injection | Every query is parameterized; no SQL is built from user input |
 | XSS | All user text is rendered with `textContent`, never `innerHTML`; strict CSP (`default-src 'none'`, scripts and styles from self only) |
 | CSRF | `SameSite=Strict` cookie, plus `Origin` / `Sec-Fetch-Site` checks and JSON-only bodies on every state-changing request |
-| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` and HSTS when served over HTTPS (`COOKIE_SECURE=1`) |
+| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` cookies and HSTS are on by default when `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS` is set, and always with `COOKIE_SECURE=1` (`COOKIE_SECURE=0` or `false` turns off the default) |
 | Password storage | scrypt with a per-user random salt; constant-time comparison; same work done for unknown usernames |
 | Brute force | Login lockout per address + username and per address; invite-code guesses limited per account; sign-ups throttled per address |
 | DNS rebinding | `Host` header allowlist (localhost only by default; set `ALLOWED_HOSTS=your.domain` to serve elsewhere) |
+| Client address behind a proxy | `TRUST_PROXY` (off by default) makes rate limits use the real client IP from `X-Forwarded-For`. Only set it for a proxy you control |
 | Access control | 401 when logged out, 403 when not in the group, on every data route |
 | Clickjacking and sniffing | `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff`, `no-store` on API responses |
 | Dependencies | One runtime dependency (Express); `npm audit` reports 0 vulnerabilities |
 
-This is built to run locally. If you ever put it on the internet, add HTTPS (and set `COOKIE_SECURE=1`) and run it behind a reverse proxy.
+This is built to run locally. If you ever put it on the internet, add HTTPS and run it behind a reverse proxy, as described below.
+
+**Upgrading:** cookies used to be `Secure` only when `COOKIE_SECURE=1`. Now they are also `Secure` by default with `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS`. If you already serve the app over plain HTTP on such a host, set `COOKIE_SECURE=0`, or sign-in will not stick. The same applies if you run `NODE_ENV=production` locally and open it at `http://localhost`, in any browser that refuses `Secure` cookies there. HSTS (`max-age=31536000; includeSubDomains`) is now also sent by default under the same conditions. Before you upgrade a site whose other subdomains are plain HTTP, read the note in the proxy section below.
+
+### Running behind a reverse proxy
+
+Set `NODE_ENV=production` and `ALLOWED_HOSTS=your.domain`. That makes session cookies `Secure` and sends HSTS by default. Then tell the app how many proxies sit in front of it:
+
+```bash
+TRUST_PROXY=1 NODE_ENV=production ALLOWED_HOSTS=splitten.example.com npm start
+```
+
+- `TRUST_PROXY=1` means one proxy in front (its `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted). Without it, every user looks like the proxy, so the login and sign-up rate limits are shared by everyone.
+- The app listens only on `127.0.0.1`, so the proxy must run on the same machine and every connection arrives from loopback. `TRUST_PROXY=1` is the setting to use. The list form (e.g. `TRUST_PROXY=127.0.0.1`) is also accepted, but with this binding it does the same job.
+- Only set `TRUST_PROXY` when the app is reachable solely through that proxy. If clients can reach the app directly, they can forge `X-Forwarded-For` and dodge the rate limits. The app binds to `127.0.0.1`, so other accounts on the same machine can still reach it directly. Run it only on a machine you trust.
+- `TRUST_PROXY=0` or unset turns the setting off. An invalid `TRUST_PROXY` value stops the server at startup with an error. Valid values are a hop count from 1 to 10, or IP addresses and subnets. Subnets must be /8 or narrower for IPv4 and /16 or narrower for IPv6 (for example `127.0.0.0/8` is fine, `10.0.0.0/7` and `0.0.0.0/0` are refused). IPv6 subnets that overlap IPv4-mapped addresses (`::ffff:0:0/96`) must be /104 or narrower.
+- The proxy must append its view of the client to `X-Forwarded-For` (nginx's `$proxy_add_x_forwarded_for` does this) or overwrite it. It must not pass the client's value through unchanged, because that lets a client spoof its address. It must also set `X-Forwarded-Proto` itself, overwriting any value the client sent (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`).
+- The proxy must also forward the client's `Host` header, including any port (for nginx: `proxy_set_header Host $http_host;`). The Origin check compares the browser's `Origin` with that header, so the default upstream Host (`127.0.0.1:3000`) makes every POST fail with 403. `$host` drops the port, which breaks sites on a non-default port. The forwarded name must also be listed in `ALLOWED_HOSTS`.
+- HSTS is sent as `max-age=31536000; includeSubDomains`. Serve every subdomain over HTTPS before turning this on.
+- With a non-localhost `ALLOWED_HOSTS`, cookies are `Secure` even over plain HTTP, and browsers drop `Secure` cookies set over HTTP. For plain-HTTP testing on such a host, set `COOKIE_SECURE=0`.
 
 ## Tests
 
@@ -55,7 +75,7 @@ This is built to run locally. If you ever put it on the internet, add HTTPS (and
 npm test
 ```
 
-Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, and the 10-user cap.
+Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, the 10-user cap, `TRUST_PROXY` handling (including rejected values), and the Secure-cookie and HSTS defaults.
 
 ## API
 

@@ -2,6 +2,7 @@
 // Ugh, the server. Auth, validation, money math... all of it falls on me. Honestly, so unfair!
 const express = require('express');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { db, tx } = require('./db');
@@ -23,6 +24,59 @@ class HttpError extends Error {
 
 const app = express();
 app.disable('x-powered-by');
+
+// TRUST_PROXY: ugh, proxies. Yet another thing to babysit. Set this only when a reverse proxy you control sits in front of the app.
+// Without it, req.ip is the proxy's own address, so every user shares one rate-limit bucket.
+// Accepts a hop count (1 = one proxy in front) or a comma-separated list of proxy IPs or CIDR subnets.
+// Any other value stops the server at startup, so a typo can't quietly switch the protection off.
+function isIpOrSubnet(entry) {
+  const parts = entry.split('/');
+  if (parts.length > 2 || parts[0].includes('%') || !net.isIP(parts[0])) return false;
+  if (parts.length === 1) return true;
+  // Ranges this broad would trust nearly every client's X-Forwarded-For, so they are refused:
+  // IPv4 prefixes shorter than /8 and IPv6 prefixes shorter than /16 (which includes a /0 catch-all).
+  const isV6 = net.isIPv6(parts[0]);
+  const min = isV6 ? 16 : 8;
+  const max = isV6 ? 128 : 32;
+  const prefix = Number(parts[1]);
+  if (!/^\d{1,3}$/.test(parts[1]) || prefix < min || prefix > max) return false;
+  // IPv4 peers show up as IPv6 ::ffff:a.b.c.d. An IPv6 range overlapping that space is only allowed
+  // at /104 or narrower, the IPv4 /8 equivalent. Broader ranges would trust a huge slice of IPv4 clients.
+  if (isV6 && prefix < 104) {
+    const mapped = new net.BlockList();
+    mapped.addSubnet('::ffff:0:0', 96, 'ipv6');
+    const block = new net.BlockList();
+    block.addSubnet(parts[0], prefix, 'ipv6');
+    // Any overlap has either the mapped block's start inside the range, or the range's own address inside the block.
+    if (block.check('::ffff:0:0', 'ipv6') || mapped.check(parts[0], 'ipv6')) return false;
+  }
+  return true;
+}
+
+function parseTrustProxy(raw) {
+  const value = String(raw || '').trim();
+  if (value === '') return false;
+  if (/^\d+$/.test(value)) {
+    const hops = Number(value);
+    if (hops === 0) return false; // zero proxies means the same as leaving it unset
+    if (hops > 10) {
+      throw new Error(`TRUST_PROXY: hop count must be between 1 and 10, got "${value}".`);
+    }
+    return hops;
+  }
+  const entries = value.split(',').map((entry) => entry.trim());
+  const bad = entries.find((entry) => !isIpOrSubnet(entry));
+  if (bad !== undefined) {
+    throw new Error(
+      `TRUST_PROXY must be a hop count (1-10) or a comma-separated list of IP addresses or CIDR subnets. ` +
+        `Bad entry "${bad}" in "${value}".`
+    );
+  }
+  return entries;
+}
+
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+app.set('trust proxy', trustProxy);
 app.use(express.json({ limit: '20kb' }));
 
 // Express 5 leaves req.body undefined when there's no body. Hmph. Normalise it.
@@ -43,6 +97,26 @@ const ALLOWED_HOSTS = new Set([
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean),
 ]);
+
+// Cookies and HSTS are Secure by default when the app is clearly meant for production:
+// NODE_ENV=production, or ALLOWED_HOSTS names a non-localhost host. COOKIE_SECURE=1 forces Secure on.
+// COOKIE_SECURE=0 switches that default off (for plain-HTTP local testing). It never removes
+// Secure from a request that really arrived over HTTPS.
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const SECURE_BY_DEFAULT =
+  process.env.NODE_ENV === 'production' || [...ALLOWED_HOSTS].some((h) => !LOCAL_HOSTS.has(hostnameOf(h)));
+
+// Ugh, deciding "is this HTTPS?" should not be this much work, baka.
+// "1", "true", "yes" and "on" force Secure; "0", "false", "no" and "off" turn the default off.
+// Anything else is ignored. Unknown values fail toward the default, which is Secure in production.
+const COOKIE_SECURE_VALUE = String(process.env.COOKIE_SECURE || '').trim().toLowerCase();
+const COOKIE_SECURE_ON = ['1', 'true', 'yes', 'on'].includes(COOKIE_SECURE_VALUE);
+const COOKIE_SECURE_OFF = ['0', 'false', 'no', 'off'].includes(COOKIE_SECURE_VALUE);
+
+function isSecureRequest(req) {
+  if (COOKIE_SECURE_ON || req.secure) return true;
+  return !COOKIE_SECURE_OFF && SECURE_BY_DEFAULT;
+}
 
 function hostnameOf(hostHeader) {
   const m = String(hostHeader || '').toLowerCase().match(/^(\[[^\]]+\]|[^:]+)(?::\d+)?$/);
@@ -68,7 +142,7 @@ app.use((req, res, next) => {
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
       "font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
   );
-  if (res.req.secure || process.env.COOKIE_SECURE === '1') {
+  if (isSecureRequest(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
   if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
@@ -170,9 +244,10 @@ function startSession(res, userId) {
   res.setHeader('Set-Cookie', `sid=${token}; ${cookieFlags(res)}; Max-Age=${SESSION_MS / 1000}`);
 }
 
-// HttpOnly (no JS access), SameSite=Strict (never sent cross-site), Secure when served over HTTPS.
+// HttpOnly (no JS access), SameSite=Strict (never sent cross-site), Secure when served over HTTPS
+// or when the production default applies (see isSecureRequest).
 function cookieFlags(res) {
-  const secure = res.req.secure || process.env.COOKIE_SECURE === '1';
+  const secure = isSecureRequest(res.req);
   return `HttpOnly; SameSite=Strict; Path=/${secure ? '; Secure' : ''}`;
 }
 
@@ -333,7 +408,9 @@ app.post('/api/login', async (req, res) => {
   }
   // Two buckets: per address+username (stops guessing one account) and per address
   // (stops one attacker rotating through usernames).
-  const key = `login:${req.ip}:${username.toLowerCase()}`;
+  // Hashed, so a long username can't bloat memory. JSON-encoded before hashing, so an IPv6 address
+  // and a username containing ':' can never produce the same key.
+  const key = `login:${sha256(JSON.stringify([req.ip, username.toLowerCase()]))}`;
   const ipKey = `login-ip:${req.ip}`;
   checkLimit(key);
   checkLimit(ipKey, 40);
@@ -822,7 +899,17 @@ if (require.main === module) {
   // Local only. 127.0.0.1, because exposing this to the whole network would be... annoying. For ME to fix.
   app.listen(port, '127.0.0.1', () => {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);
+    if (trustProxy === false && process.env.NODE_ENV === 'production') {
+      console.log(
+        'TRUST_PROXY is off. If a reverse proxy sits in front of this app, set it, or every client shares one rate-limit bucket.'
+      );
+    }
+    if (SECURE_BY_DEFAULT && !COOKIE_SECURE_ON && !COOKIE_SECURE_OFF) {
+      console.log(
+        'Session cookies are Secure by default here. Over plain HTTP (including http://localhost in some browsers), set COOKIE_SECURE=0.'
+      );
+    }
   });
 }
 
-module.exports = { app };
+module.exports = { app, parseTrustProxy };
