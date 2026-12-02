@@ -191,7 +191,7 @@ function purgeStaleRegistrations() {
   return tx(() => {
     const stale = db
       .prepare(
-        `SELECT id FROM users
+        `SELECT id, username FROM users
           WHERE created_at < datetime('now', ?)
             AND id NOT IN (SELECT user_id FROM members)
             AND id NOT IN (SELECT created_by FROM expense_groups)
@@ -200,15 +200,16 @@ function purgeStaleRegistrations() {
             AND id NOT IN (SELECT user_id FROM expense_shares)`
       )
       .all(`-${days} days`);
-    for (const { id } of stale) {
+    for (const { id, username } of stale) {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      console.log(`Removed never-joined account "${username}" (older than ${days} day(s)).`);
     }
     return stale.length;
   });
 }
 
-// Hourly sweep, same cadence as the session sweep above.
+// Hourly sweep, same cadence as the session sweep above. Each deletion is logged by name.
 setInterval(() => {
   try {
     purgeStaleRegistrations();
@@ -242,8 +243,9 @@ function randomCode() {
 }
 
 // Optional operator-set registration secret. Read on every call (not cached) so tests can flip it.
+// Surrounding whitespace is ignored on both sides, so a pasted trailing space doesn't lock anyone out.
 function registrationSecret() {
-  return process.env.REGISTRATION_SECRET || '';
+  return (process.env.REGISTRATION_SECRET || '').trim();
 }
 
 // Constant-time comparison. Both sides get hashed first so they're the same length, which
@@ -251,17 +253,17 @@ function registrationSecret() {
 function secretMatches(provided) {
   if (typeof provided !== 'string') return false;
   const digest = (s) => crypto.createHash('sha256').update(s).digest();
-  return crypto.timingSafeEqual(digest(provided), digest(registrationSecret()));
+  return crypto.timingSafeEqual(digest(provided.trim()), digest(registrationSecret()));
 }
 
 // Never-joined accounts older than this many days get deleted. 0 turns the cleanup off.
 const DEFAULT_EXPIRY_DAYS = 7;
-// Returns the parsed setting, or null when it isn't a plain whole number of days.
+// Returns the parsed setting, or null when it isn't a plain whole number of days from 0 to 99999.
 // (Strict digits only, so things like "0x7" or "1e1" can't sneak through Number().)
 function expiryDaysSetting() {
   const raw = String(process.env.REGISTRATION_EXPIRY_DAYS ?? '').trim();
   if (raw === '') return DEFAULT_EXPIRY_DAYS;
-  return /^\d{1,6}$/.test(raw) ? Number(raw) : null;
+  return /^\d{1,5}$/.test(raw) ? Number(raw) : null;
 }
 // A garbled value fails safe: nothing gets deleted (the startup log says so).
 function registrationExpiryDays() {
@@ -701,11 +703,10 @@ app.use((err, req, res, next) => {
 if (require.main === module) {
   const port = Number(process.env.PORT) || 3000;
   if (expiryDaysSetting() === null) {
-    console.warn('REGISTRATION_EXPIRY_DAYS is not a whole number of days, so the cleanup is turned off.');
+    console.warn('REGISTRATION_EXPIRY_DAYS must be a whole number of days from 0 to 99999, so the cleanup is turned off.');
   }
   try {
-    const removed = purgeStaleRegistrations();
-    if (removed) console.log(`Removed ${removed} expired never-joined account(s).`);
+    purgeStaleRegistrations();
   } catch (err) {
     console.error('Startup registration cleanup failed:', err);
   }

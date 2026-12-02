@@ -88,7 +88,8 @@ test('sign-up without the right secret is refused with 403, the right one works'
   assert.equal((await anon('POST', '/api/register', { ...body, registration_secret: 'nope' })).status, 403, 'wrong');
   assert.equal((await anon('POST', '/api/register', { ...body, registration_secret: 123 })).status, 403, 'not a string');
   assert.equal((await anon('POST', '/api/register', { ...body, registration_secret: SECRET.toUpperCase() })).status, 403, 'case');
-  const ok = await anon('POST', '/api/register', { ...body, registration_secret: SECRET });
+  // Surrounding whitespace (say, from a paste) is ignored.
+  const ok = await anon('POST', '/api/register', { ...body, registration_secret: `  ${SECRET}\n` });
   assert.equal(ok.status, 201);
 });
 
@@ -185,7 +186,7 @@ test('REGISTRATION_EXPIRY_DAYS=0 turns the cleanup off; a garbled value deletes 
   await withEnv('REGISTRATION_EXPIRY_DAYS', '0', () => {
     assert.equal(purgeStaleRegistrations(), 0);
   });
-  for (const garbled of ['never', '1e1', '0x7', '-3']) {
+  for (const garbled of ['never', '1e1', '0x7', '-3', '1000000']) {
     await withEnv('REGISTRATION_EXPIRY_DAYS', garbled, () => {
       assert.equal(purgeStaleRegistrations(), 0, garbled);
     });

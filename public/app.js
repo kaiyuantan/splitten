@@ -132,10 +132,17 @@ async function refresh() {
 
 /* ------------------------------------------------------------------ auth */
 
-function renderAuth(mode, notice = '') {
+function renderAuth(mode, notice = '', prefill = {}) {
   const error = h('p', { class: 'error', role: 'alert' });
   error.textContent = notice;
-  const username = h('input', { id: 'u', name: 'username', autocomplete: 'username', required: true, maxlength: 20 });
+  const username = h('input', {
+    id: 'u',
+    name: 'username',
+    autocomplete: 'username',
+    required: true,
+    maxlength: 20,
+    value: prefill.username || '',
+  });
   const password = h('input', {
     id: 'p',
     name: 'password',
@@ -144,6 +151,7 @@ function renderAuth(mode, notice = '') {
     required: true,
     minlength: mode === 'login' ? 1 : 8,
     maxlength: 128,
+    value: prefill.password || '',
   });
   const submit = h('button', { class: 'btn primary', type: 'submit' }, mode === 'login' ? 'Sign in' : 'Create account');
   // Sign-up only. Hidden when the server says no secret is set; shown (and required) when it is.
@@ -174,7 +182,9 @@ function renderAuth(mode, notice = '') {
           // was never drawn, so re-check the config and redraw the form with the message.
           if (mode === 'register' && err.status === 403 && !showSecret) {
             await loadConfig();
-            if (state.registrationSecretRequired !== false) return renderAuth('register', err.message);
+            if (state.registrationSecretRequired === true) {
+              return renderAuth('register', err.message, { username: username.value, password: password.value });
+            }
           }
           error.textContent = err.message;
           submit.disabled = false;
