@@ -25,7 +25,7 @@ class HttpError extends Error {
 const app = express();
 app.disable('x-powered-by');
 
-// TRUST_PROXY: set this only when a reverse proxy you control sits in front of the app.
+// TRUST_PROXY: ugh, proxies. Yet another thing to babysit. Set this only when a reverse proxy you control sits in front of the app.
 // Without it, req.ip is the proxy's own address, so every user shares one rate-limit bucket.
 // Accepts a hop count (1 = one proxy in front) or a comma-separated list of proxy IPs or CIDR subnets.
 // Any other value stops the server at startup, so a typo can't quietly switch the protection off.
@@ -87,6 +87,7 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const SECURE_BY_DEFAULT =
   process.env.NODE_ENV === 'production' || [...ALLOWED_HOSTS].some((h) => !LOCAL_HOSTS.has(h));
 
+// Ugh, deciding "is this HTTPS?" should not be this much work, baka.
 function isSecureRequest(req) {
   if (process.env.COOKIE_SECURE === '1' || req.secure) return true;
   return process.env.COOKIE_SECURE !== '0' && SECURE_BY_DEFAULT;

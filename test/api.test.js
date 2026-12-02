@@ -289,6 +289,7 @@ test('registration is capped at 10 users', async () => {
 
 // ---- reverse proxy (TRUST_PROXY) and Secure cookies ----
 // These settings are read once at startup, so each case runs server.js as its own process.
+// Ugh, spawning whole servers just to test one env var. Nobody said testing would be fun, nya.
 
 function spawnServer(env) {
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
@@ -307,7 +308,8 @@ function spawnServer(env) {
   child.output = '';
   child.stdout.on('data', (d) => (child.output += d));
   child.stderr.on('data', (d) => (child.output += d));
-  child.exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+  // 'close' (not 'exit') fires after stdout and stderr have fully drained, so child.output is complete.
+  child.exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
   return child;
 }
 

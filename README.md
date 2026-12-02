@@ -33,7 +33,7 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 | SQL injection | Every query is parameterized; no SQL is built from user input |
 | XSS | All user text is rendered with `textContent`, never `innerHTML`; strict CSP (`default-src 'none'`, scripts and styles from self only) |
 | CSRF | `SameSite=Strict` cookie, plus `Origin` / `Sec-Fetch-Site` checks and JSON-only bodies on every state-changing request |
-| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` and HSTS when served over HTTPS, by default when `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS` is set, or always with `COOKIE_SECURE=1` (`COOKIE_SECURE=0` turns off the production default) |
+| Session theft | Random 256-bit token in an `HttpOnly` cookie; only its SHA-256 is stored; sessions expire after 7 days; `Secure` cookies and HSTS are on by default when `NODE_ENV=production` or a non-localhost `ALLOWED_HOSTS` is set, and always with `COOKIE_SECURE=1` (`COOKIE_SECURE=0` turns off the default) |
 | Password storage | scrypt with a per-user random salt; constant-time comparison; same work done for unknown usernames |
 | Brute force | Login lockout per address + username and per address; invite-code guesses limited per account; sign-ups throttled per address |
 | DNS rebinding | `Host` header allowlist (localhost only by default; set `ALLOWED_HOSTS=your.domain` to serve elsewhere) |
@@ -53,10 +53,10 @@ TRUST_PROXY=1 NODE_ENV=production ALLOWED_HOSTS=splitten.example.com npm start
 ```
 
 - `TRUST_PROXY=1` means one proxy in front (its `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted). Without it, every user looks like the proxy, so the login and sign-up rate limits are shared by everyone.
-- `TRUST_PROXY` also accepts a comma-separated list of proxy addresses or subnets, e.g. `TRUST_PROXY=10.0.0.5,172.16.0.0/12`. Use the list form if the proxy address is fixed.
+- The app listens only on `127.0.0.1`, so the proxy must run on the same machine and connect from there. `TRUST_PROXY=1` is the normal setting. The list form, e.g. `TRUST_PROXY=127.0.0.1`, is for a proxy whose connection arrives from a known address.
 - Only set `TRUST_PROXY` when the app is reachable solely through that proxy. If clients can reach the app directly, they can forge `X-Forwarded-For` and dodge the rate limits.
 - An invalid `TRUST_PROXY` value (not a hop count from 1 to 10, or not a valid IP or subnet) stops the server at startup with an error.
-- The proxy must overwrite `X-Forwarded-For` and send `X-Forwarded-Proto: https` itself, rather than passing through what the client sent.
+- The proxy must append its view of the client to `X-Forwarded-For` (nginx's `$proxy_add_x_forwarded_for` does this) or overwrite it. It must not pass the client's value through unchanged, because that lets a client spoof its address. It must also send `X-Forwarded-Proto: https`.
 - The proxy must also forward the client's `Host` header (for nginx: `proxy_set_header Host $host;`). The Host allowlist and the Origin check both compare against it, so the default upstream Host makes every POST fail.
 - With a non-localhost `ALLOWED_HOSTS`, cookies are `Secure` even over plain HTTP, and browsers drop `Secure` cookies set over HTTP. For plain-HTTP testing on such a host, set `COOKIE_SECURE=0`.
 
