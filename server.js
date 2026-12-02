@@ -190,8 +190,8 @@ setInterval(() => {
 // The clock starts at the later of the account's sign-up and the group's creation, so someone who
 // signed up before the group existed still gets the full window to join it.
 // Before any group exists, only a full list may sweep (whenFull), and even then the earliest
-// account (the likely founder) is kept. That lets a full list of strangers free its slots without
-// removing the person who is about to create the group.
+// account (the likely founder) is kept. Later sign-ups that are past their window can still be
+// removed in that case. That is the price of not letting a full list lock everyone out.
 function deleteStaleRegistrations({ whenFull = false } = {}) {
   if (registrationExpiryDays() === 0) return [];
   const groupExists = !!db.prepare('SELECT 1 FROM expense_groups LIMIT 1').get();
@@ -364,8 +364,9 @@ app.post('/api/register', async (req, res) => {
   let reclaimed = [];
   try {
     userId = tx(() => {
-      // A name held by an expired never-joined account counts as free, and a full list gives up its
-      // expired slots. Sweep when either applies, before deciding.
+      // A name held by an expired never-joined account can be reclaimed once a group exists, and a
+      // full list gives up its expired slots. Sweep when either applies, before deciding. (Before
+      // the group exists, a taken name stays taken unless the list is full.)
       const nameIsTaken = () => db.prepare('SELECT 1 FROM users WHERE username = ?').get(username);
       let { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
       if (nameIsTaken() || n >= MAX_USERS) reclaimed = deleteStaleRegistrations({ whenFull: n >= MAX_USERS });

@@ -133,6 +133,13 @@ test('before any group exists, the timer leaves sign-ups alone but a full list s
   // The timer must not touch it: the founder may still be about to create the group.
   assert.equal(purgeStaleRegistrations(), 0);
   assert.ok(userByName('early'));
+  // Before the group exists, a taken name stays taken while the list has room.
+  const again = await client()('POST', '/api/register', {
+    username: 'early',
+    password: 'correct horse',
+    registration_secret: SECRET,
+  });
+  assert.equal(again.status, 409);
   // Fill the list with expired accounts. A full list may then reclaim them, so a stranger can't lock
   // everyone out before the group exists.
   const count = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
