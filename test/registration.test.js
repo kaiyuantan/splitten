@@ -139,14 +139,20 @@ test('before any group exists, the timer leaves sign-ups alone but a full list s
   for (let i = count(); i < 10; i++) {
     db.prepare("INSERT INTO users (username, password_hash, created_at) VALUES (?, 'unused', datetime('now', '-30 days'))").run(`early${i}`);
   }
-  const r = await client()('POST', '/api/register', {
-    username: 'latecomer',
-    password: 'correct horse',
-    registration_secret: SECRET,
-  });
-  assert.equal(r.status, 201);
-  assert.equal(userByName('early'), undefined, 'expired sign-ups are reclaimed from a full list');
-  assert.ok(userByName('olivia'), 'recent sign-ups are untouched');
+  // The earliest account is the likely founder. Even expired, a full list must not take it while no group exists.
+  db.prepare("UPDATE users SET created_at = datetime('now', '-30 days') WHERE username = 'olivia'").run();
+  try {
+    const r = await client()('POST', '/api/register', {
+      username: 'latecomer',
+      password: 'correct horse',
+      registration_secret: SECRET,
+    });
+    assert.equal(r.status, 201);
+    assert.equal(userByName('early'), undefined, 'expired sign-ups are reclaimed from a full list');
+    assert.ok(userByName('olivia'), 'the earliest account, the likely founder, is kept');
+  } finally {
+    db.prepare("UPDATE users SET created_at = datetime('now') WHERE username = 'olivia'").run();
+  }
 });
 
 test('expired never-joined accounts are removed; members and expense creators survive', async () => {

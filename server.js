@@ -189,17 +189,20 @@ setInterval(() => {
 // transaction, and should log the result with logRemoved only after that transaction has committed.
 // The clock starts at the later of the account's sign-up and the group's creation, so someone who
 // signed up before the group existed still gets the full window to join it.
-// Before any group exists, only a full list may sweep (whenFull). That keeps the founder safe
-// while they're setting up, and still lets a full list of strangers free its slots.
+// Before any group exists, only a full list may sweep (whenFull), and even then the earliest
+// account (the likely founder) is kept. That lets a full list of strangers free its slots without
+// removing the person who is about to create the group.
 function deleteStaleRegistrations({ whenFull = false } = {}) {
   if (registrationExpiryDays() === 0) return [];
   const groupExists = !!db.prepare('SELECT 1 FROM expense_groups LIMIT 1').get();
   if (!groupExists && !whenFull) return [];
+  const founderGuard = groupExists ? '' : 'AND id <> (SELECT MIN(id) FROM users)';
   const stale = db
     .prepare(
       `SELECT id FROM users
         WHERE max(created_at, COALESCE((SELECT created_at FROM expense_groups ORDER BY id LIMIT 1), created_at))
               < datetime('now', ?)
+          ${founderGuard}
           AND id NOT IN (SELECT user_id FROM members)
           AND id NOT IN (SELECT created_by FROM expense_groups)
           AND id NOT IN (SELECT created_by FROM expenses)
