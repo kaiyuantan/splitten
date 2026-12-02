@@ -13,6 +13,9 @@ const MAX_MEMBERS = 10;
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_AMOUNT_CENTS = 1_000_000_000; // 10 million SGD. If you need more, go see an accountant, baka.
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+// Deleted accounts are renamed to former_member_<id>. Nobody may register that prefix, so the
+// placeholder names can never collide with a real account. Ugh, edge cases, always the edge cases.
+const PLACEHOLDER_PREFIX = 'former_member_';
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -262,6 +265,9 @@ app.post('/api/register', async (req, res) => {
   if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
     throw new HttpError(400, 'Password must be 8-128 characters.');
   }
+  if (username.toLowerCase().startsWith(PLACEHOLDER_PREFIX)) {
+    throw new HttpError(400, 'That username is reserved.');
+  }
   if (password.toLowerCase().includes(username.toLowerCase())) {
     throw new HttpError(400, 'Password must not contain your username.');
   }
@@ -273,7 +279,8 @@ app.post('/api/register', async (req, res) => {
   let userId;
   try {
     userId = tx(() => {
-      const { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
+      // Deleted accounts free their slot, so only active accounts count toward the cap.
+      const { n } = db.prepare('SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL').get();
       if (n >= MAX_USERS) throw new HttpError(403, `Sorry, all ${MAX_USERS} spots are taken.`);
       return Number(
         db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run(username, passwordHash)
@@ -306,7 +313,9 @@ app.post('/api/login', async (req, res) => {
   };
   // No real password is longer than 128 characters; don't spend scrypt time on a huge one.
   if (password.length > 128) fail();
-  const row = db.prepare('SELECT id, username, password_hash FROM users WHERE username = ?').get(username);
+  const row = db
+    .prepare('SELECT id, username, password_hash FROM users WHERE username = ? AND deleted_at IS NULL')
+    .get(username);
   const ok = await verifyPassword(row ? row.password_hash : DUMMY_HASH, password);
   if (!row || !ok) fail();
   failures.delete(key);
@@ -335,6 +344,87 @@ app.get('/api/me', requireAuth, (req, res) => {
     group: group ? { id: group.id, name: group.name, invite_code: group.invite_code } : null,
     group_exists: groupExists,
   });
+});
+
+/* ------------------------------------------------------------ account data */
+
+// Everything tied to YOUR account, as a file. Other people's share amounts are left out: you get
+// the expenses you paid or share in, your own share of each, and who paid (and who was paid,
+// for a settlement). Ugh, I keep thinking about everybody else's privacy. Exhausting, honestly.
+app.get('/api/me/export', requireAuth, (req, res) => {
+  const me = req.user.id;
+  const account = db.prepare('SELECT id, username, created_at FROM users WHERE id = ?').get(me);
+  const membership = db
+    .prepare(
+      `SELECT g.id, g.name, m.joined_at
+         FROM members m JOIN expense_groups g ON g.id = m.group_id
+        WHERE m.user_id = ?`
+    )
+    .get(me);
+  const expenses = db
+    .prepare(
+      `SELECT e.id, e.description, e.amount_cents, e.expense_date, e.split_type, e.created_at, e.updated_at,
+              p.username AS paid_by,
+              (SELECT s.share_cents FROM expense_shares s WHERE s.expense_id = e.id AND s.user_id = ?) AS my_share_cents,
+              CASE WHEN e.split_type = 'settlement'
+                   THEN (SELECT u.username FROM expense_shares s JOIN users u ON u.id = s.user_id
+                          WHERE s.expense_id = e.id LIMIT 1)
+              END AS paid_to
+         FROM expenses e JOIN users p ON p.id = e.paid_by
+        WHERE e.paid_by = ?
+           OR EXISTS (SELECT 1 FROM expense_shares s WHERE s.expense_id = e.id AND s.user_id = ?)
+        ORDER BY e.expense_date, e.id`
+    )
+    .all(me, me, me);
+  res.attachment('splitten-export.json');
+  res.json({
+    exported_at: new Date().toISOString(),
+    account: { id: account.id, username: account.username, created_at: account.created_at },
+    group: membership ? { id: membership.id, name: membership.name, joined_at: membership.joined_at } : null,
+    expenses: expenses.map((e) => ({
+      id: e.id,
+      description: e.description,
+      amount_cents: e.amount_cents,
+      expense_date: e.expense_date,
+      split_type: e.split_type,
+      paid_by: e.paid_by,
+      paid_to: e.paid_to ?? undefined,
+      my_share_cents: e.my_share_cents ?? 0,
+      created_at: e.created_at,
+      updated_at: e.updated_at,
+    })),
+  });
+});
+
+// Deleting an account ANONYMISES it instead of erasing it. Expenses and shares keep pointing at the
+// same user id, so every other member's balance stays exactly the same. The name, the password and
+// the group membership go; the ledger stays. Hmph, the ledger is the one thing other people depend on.
+app.delete('/api/me', requireAuth, async (req, res) => {
+  const { password } = requireObject(req.body);
+  if (typeof password !== 'string' || password.length < 1) {
+    throw new HttpError(400, 'Enter your password to confirm.');
+  }
+  const key = `delete-account:${req.user.id}`;
+  checkLimit(key, 5);
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ? AND deleted_at IS NULL').get(req.user.id);
+  // Check the password before the transaction: scrypt is async and transactions are not.
+  const ok = !!row && password.length <= 128 && (await verifyPassword(row.password_hash, password));
+  if (!ok) {
+    recordFailure(key);
+    throw new HttpError(403, 'Wrong password.');
+  }
+  tx(() => {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id);
+    db.prepare('DELETE FROM members WHERE user_id = ?').run(req.user.id);
+    // The random hash is not a valid scrypt string, so verifyPassword() always returns false for it.
+    db.prepare(`UPDATE users SET username = ?, password_hash = ?, deleted_at = datetime('now') WHERE id = ?`).run(
+      `${PLACEHOLDER_PREFIX}${req.user.id}`,
+      `deleted$${crypto.randomBytes(32).toString('hex')}`,
+      req.user.id
+    );
+  });
+  res.setHeader('Set-Cookie', `sid=; ${cookieFlags(res)}; Max-Age=0`);
+  res.json({ ok: true });
 });
 
 /* ------------------------------------------------------------------ group */
@@ -604,9 +694,16 @@ app.get('/api/balance', requireMember, (req, res) => {
     if (r.paid_by === me) owedToMe.set(r.user_id, (owedToMe.get(r.user_id) || 0) + r.share_cents);
     else if (r.user_id === me) owedToMe.set(r.paid_by, (owedToMe.get(r.paid_by) || 0) - r.share_cents);
   }
-  const people = memberList(req.group.id)
-    .filter((m) => m.id !== me)
-    .map((m) => ({ user_id: m.id, username: m.username, cents: owedToMe.get(m.id) || 0 }));
+  const members = memberList(req.group.id).filter((m) => m.id !== me);
+  const memberIds = new Set(members.map((m) => m.id));
+  const people = members.map((m) => ({ user_id: m.id, username: m.username, cents: owedToMe.get(m.id) || 0 }));
+  // A member who deleted their account can still owe or be owed money. Their balance stays on the
+  // ledger, so it stays in this list too, under their placeholder name.
+  for (const [userId, cents] of owedToMe) {
+    if (memberIds.has(userId) || userId === me || cents === 0) continue;
+    const former = db.prepare('SELECT username FROM users WHERE id = ?').get(userId);
+    people.push({ user_id: userId, username: former.username, cents });
+  }
   const net = people.reduce((sum, p) => sum + p.cents, 0);
   res.json({ net_cents: net, people });
 });

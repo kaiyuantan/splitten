@@ -43,13 +43,34 @@ The database is created automatically at `data/app.db`. Delete the `data/` folde
 
 This is built to run locally. If you ever put it on the internet, add HTTPS (and set `COOKIE_SECURE=1`) and run it behind a reverse proxy.
 
+## Privacy
+
+**What is stored.** Your username; a scrypt hash of your password (never the password itself); session tokens, but only their SHA-256; the group name and invite code; and every expense or payment you add or share in: description, amount, date, who paid, how it was split, and who created it.
+
+**Who can see it.** Every member of your group sees the full expense list with usernames and everyone's share, because anyone can edit any expense. Balances are shown per person and only to signed-in members of the group. Nobody outside the group sees anything. The app sends nothing to third parties: no analytics, no external services.
+
+**Free text.** Expense descriptions (up to 100 characters) are free text and are visible to the whole group. Do not put personal details about other people in them.
+
+**Deleting your account.** Open *Account*, then *Delete my account* (you are asked for your password). Or call `DELETE /api/me` with `{"password": "..."}`. This:
+
+- signs you out on every device and clears the session cookie;
+- removes you from the group, so your place is free;
+- renames your account to `former_member_<id>`, replaces your password hash with an unusable value so nobody can log in as you, and frees your username;
+- keeps your expenses and shares.
+
+Accounts are anonymised, not erased. Other members' balances depend on the expense history, so the history stays, and the expense list shows `former_member_<id>` where your name was. Deletion cannot be undone.
+
+**Downloading your data.** Open *Account*, then *Download my data* (or call `GET /api/me/export`). You get a JSON file with your username and account creation date (never the password hash), your group name, and every expense you paid or share in, with your own share and who paid. It leaves out other people's share amounts.
+
+**Retention.** Your data is kept until you delete your account. There is no automatic expiry. The app runs on your own machine and keeps everything in `data/app.db`. To wipe everything, stop the server and delete the `data/` folder. That deletes every account and expense for the whole group, so do it only when everyone agrees.
+
 ## Tests
 
 ```bash
 npm test
 ```
 
-Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, and the 10-user cap.
+Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, the 10-user cap, account deletion (password check, sessions, balances kept intact) and the data export.
 
 ## API
 
@@ -57,6 +78,8 @@ Covers auth, the 401/403 privacy rules, split math, edit/delete, settle up, and 
 | --- | --- | --- |
 | POST | `/api/register`, `/api/login`, `/api/logout` | |
 | GET | `/api/me` | current user and group |
+| DELETE | `/api/me` | delete (anonymise) your account; body `{"password": "..."}` |
+| GET | `/api/me/export` | download your data as JSON |
 | POST | `/api/group`, `/api/group/join` | create the group / join with invite code |
 | GET | `/api/members` | group members |
 | GET/POST | `/api/expenses` | list / create |
