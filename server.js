@@ -38,7 +38,15 @@ function isIpOrSubnet(entry) {
   const isV6 = net.isIPv6(parts[0]);
   const min = isV6 ? 16 : 8;
   const max = isV6 ? 128 : 32;
-  return /^\d{1,3}$/.test(parts[1]) && Number(parts[1]) >= min && Number(parts[1]) <= max;
+  const prefix = Number(parts[1]);
+  if (!/^\d{1,3}$/.test(parts[1]) || prefix < min || prefix > max) return false;
+  // IPv4 peers show up as IPv6 ::ffff:a.b.c.d. A range covering that space would trust every IPv4 client.
+  if (isV6) {
+    const block = new net.BlockList();
+    block.addSubnet(parts[0], prefix, 'ipv6');
+    if (block.check('::ffff:0:0', 'ipv6')) return false;
+  }
+  return true;
 }
 
 function parseTrustProxy(raw) {
@@ -692,9 +700,9 @@ if (require.main === module) {
   // Local only. 127.0.0.1, because exposing this to the whole network would be... annoying. For ME to fix.
   app.listen(port, '127.0.0.1', () => {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);
-    if (SECURE_BY_DEFAULT && !COOKIE_SECURE_OFF) {
+    if (SECURE_BY_DEFAULT && !COOKIE_SECURE_ON && !COOKIE_SECURE_OFF) {
       console.log(
-        'Session cookies are Secure by default here. Plain-HTTP access to a non-localhost name needs COOKIE_SECURE=0.'
+        'Session cookies are Secure by default here. Over plain HTTP (including http://localhost in some browsers), set COOKIE_SECURE=0.'
       );
     }
   });
