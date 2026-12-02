@@ -191,7 +191,7 @@ function deleteStaleRegistrations() {
   if (days === 0) return 0;
   const stale = db
     .prepare(
-      `SELECT id, username FROM users
+      `SELECT id FROM users
         WHERE created_at < datetime('now', ?)
           AND id NOT IN (SELECT user_id FROM members)
           AND id NOT IN (SELECT created_by FROM expense_groups)
@@ -200,10 +200,11 @@ function deleteStaleRegistrations() {
           AND id NOT IN (SELECT user_id FROM expense_shares)`
     )
     .all(`-${days} days`);
-  for (const { id, username } of stale) {
+  for (const { id } of stale) {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
-    console.log(`Removed never-joined account "${username}" (older than ${days} day(s)).`);
+    // Logged by id rather than username, so names don't end up in log files.
+    console.log(`Removed never-joined account #${id} (older than ${days} day(s)).`);
   }
   return stale.length;
 }
@@ -384,8 +385,9 @@ app.post('/api/login', async (req, res) => {
   const ok = await verifyPassword(row ? row.password_hash : DUMMY_HASH, password);
   if (!row || !ok) fail();
   // The expiry sweep can delete a never-joined account while scrypt is running. Re-check before
-  // the session insert, which is synchronous from here on, so it can't hit a foreign-key error.
-  if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(row.id)) fail();
+  // the session insert, which is synchronous from here on. Match the hash too, not just the id:
+  // SQLite can hand a deleted row's id to a new sign-up, and that must not log the old password in.
+  if (!db.prepare('SELECT 1 FROM users WHERE id = ? AND password_hash = ?').get(row.id, row.password_hash)) fail();
   failures.delete(key);
   startSession(res, row.id);
   res.json({ user: { id: row.id, username: row.username } });

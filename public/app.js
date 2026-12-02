@@ -89,11 +89,21 @@ function mount(...nodes) {
 // Asks whether sign-up needs the operator's registration secret. If this fails the answer is
 // unknown (null): the box still shows, but as optional, so a failed check can't lock anyone out.
 async function loadConfig() {
+  const before = state.registrationSecretRequired;
   try {
     const cfg = await api('/config');
     state.registrationSecretRequired = cfg.registration_secret_required === true;
   } catch {
     state.registrationSecretRequired = null;
+  }
+  // If the Create account form is already on screen and the answer changed, redraw it so the box
+  // matches the server. Typed values are carried over.
+  const signUpOpen = document.querySelector('form[data-mode="register"]');
+  if (signUpOpen && before !== state.registrationSecretRequired) {
+    renderAuth('register', '', {
+      username: document.getElementById('u')?.value || '',
+      password: document.getElementById('p')?.value || '',
+    });
   }
 }
 
@@ -170,6 +180,7 @@ function renderAuth(mode, notice = '', prefill = {}) {
     'form',
     {
       class: 'stack',
+      'data-mode': mode,
       onsubmit: async (e) => {
         e.preventDefault();
         error.textContent = '';
@@ -184,7 +195,8 @@ function renderAuth(mode, notice = '', prefill = {}) {
           // was never drawn, so re-check the config and redraw the form with the message.
           if (mode === 'register' && err.status === 403 && !showSecret) {
             await loadConfig();
-            if (state.registrationSecretRequired === true) {
+            // Unknown (null) counts as "show the box": a failed config check mustn't strand the user.
+            if (state.registrationSecretRequired !== false) {
               return renderAuth('register', err.message, { username: username.value, password: password.value });
             }
           }
