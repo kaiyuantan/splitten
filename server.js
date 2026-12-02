@@ -13,6 +13,7 @@ const MAX_MEMBERS = 10;
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_AMOUNT_CENTS = 1_000_000_000; // 10 million SGD. If you need more, go see an accountant, baka.
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const AUDIT_KEEP = 1000; // newest audit rows kept per group. Older ones get pruned, baka log.
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -205,6 +206,13 @@ function randomCode() {
   return code;
 }
 
+// A code no group is using right now. Collisions are practically impossible, but the column is UNIQUE, so check anyway.
+function freshInviteCode() {
+  let code = randomCode();
+  while (db.prepare('SELECT 1 FROM expense_groups WHERE invite_code = ?').get(code)) code = randomCode();
+  return code;
+}
+
 /* ------------------------------------------------------------- middleware */
 
 app.use('/api', (req, res, next) => {
@@ -255,6 +263,11 @@ function audit(groupId, actorId, action, expenseId, summary) {
   db.prepare(
     'INSERT INTO audit_log (group_id, actor_user_id, action, expense_id, summary) VALUES (?, ?, ?, ?, ?)'
   ).run(groupId, actorId, action, expenseId ?? null, summary);
+  // Prune this group's rows to the newest AUDIT_KEEP. OFFSET finds the oldest row we keep; anything at or below it goes.
+  db.prepare(
+    `DELETE FROM audit_log WHERE group_id = ? AND id <= (
+       SELECT id FROM audit_log WHERE group_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`
+  ).run(groupId, groupId, AUDIT_KEEP);
 }
 
 function centsText(cents) {
@@ -445,6 +458,7 @@ app.post('/api/group', requireAuth, (req, res) => {
       ).lastInsertRowid
     );
     db.prepare('INSERT INTO members (user_id, group_id) VALUES (?, ?)').run(req.user.id, id);
+    audit(id, req.user.id, 'group.create', null, `${trimmed} created the group`);
     return { id, name: trimmed, invite_code: code };
   });
   res.status(201).json({ group });
@@ -492,9 +506,7 @@ app.post('/api/group/invite/rotate', requireMember, requireOwner, (req, res) => 
   }
   const expiresAt = hours ? Date.now() + hours * 60 * 60 * 1000 : null;
   const code = tx(() => {
-    let fresh = randomCode();
-    // Collisions are practically impossible, but the column is UNIQUE, so check anyway.
-    while (db.prepare('SELECT 1 FROM expense_groups WHERE invite_code = ?').get(fresh)) fresh = randomCode();
+    const fresh = freshInviteCode();
     db.prepare('UPDATE expense_groups SET invite_code = ?, invite_expires_at = ? WHERE id = ?').run(fresh, expiresAt, req.group.id);
     audit(
       req.group.id,
@@ -521,19 +533,30 @@ app.post('/api/group/leave', requireMember, (req, res) => {
   res.json({ ok: true });
 });
 
-// Owner only. Removes the membership and kills that person's sessions everywhere.
+// Owner only. Removes the membership, kills that person's sessions everywhere, and changes the
+// invite code. Without the new code, the removed person could just rejoin with the old one. Ugh, sneaky!
 // Their past expenses and payments stay, so nobody else's balance changes.
 app.delete('/api/group/members/:id', requireMember, requireOwner, (req, res) => {
   const userId = parseId(req.params.id);
   if (userId === req.user.id) throw new HttpError(400, 'You cannot remove yourself.');
-  tx(() => {
+  const code = tx(() => {
     const target = userId && memberOf(req.group.id, userId);
     if (!target) throw new HttpError(404, 'Member not found.');
     db.prepare('DELETE FROM members WHERE user_id = ? AND group_id = ?').run(userId, req.group.id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-    audit(req.group.id, req.user.id, 'member.remove', null, `Removed ${target.username} from the group`);
+    const fresh = freshInviteCode();
+    db.prepare('UPDATE expense_groups SET invite_code = ?, invite_expires_at = NULL WHERE id = ?').run(fresh, req.group.id);
+    // The summary says the code changed, but never shows the code itself.
+    audit(
+      req.group.id,
+      req.user.id,
+      'member.remove',
+      null,
+      `Removed ${target.username} from the group and changed the invite code`
+    );
+    return fresh;
   });
-  res.json({ ok: true });
+  res.json({ ok: true, invite_code: code, invite_expires_at: null });
 });
 
 // Owner only. Hands ownership to another current member.

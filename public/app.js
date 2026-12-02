@@ -448,13 +448,19 @@ function askConfirm(title, message, actionLabel) {
 async function removeMember(m) {
   const ok = await askConfirm(
     `Remove ${m.username}?`,
-    `${m.username} loses access straight away and is logged out everywhere. Their past expenses and payments stay, and nobody's balance changes.`,
+    `${m.username} loses access straight away and is logged out everywhere. Their past expenses and payments stay, and nobody's balance changes. The invite code changes too, so the old one stops working.`,
     'Remove member'
   );
   if (!ok) return;
   try {
-    await api(`/group/members/${m.id}`, { method: 'DELETE' });
+    const r = await api(`/group/members/${m.id}`, { method: 'DELETE' });
+    state.group.invite_code = r.invite_code;
+    state.group.invite_expires_at = r.invite_expires_at;
     await refresh();
+    showNewCode(
+      r,
+      `${m.username} was removed, so the invite code was changed. The old code no longer works.`
+    );
   } catch (err) {
     alert(err.message);
   }
@@ -532,7 +538,8 @@ function openRotateDialog() {
   const dialog = showDialog('Rotate invite code', formEl);
 }
 
-function showNewCode(r) {
+// Shows a freshly issued code. An optional note explains why it changed (for example, after a removal).
+function showNewCode(r, note) {
   const copy = h('button', { class: 'btn', type: 'button' }, 'Copy code');
   copy.addEventListener('click', async () => {
     try {
@@ -548,6 +555,7 @@ function showNewCode(r) {
     h(
       'div',
       { class: 'stack' },
+      note ? h('p', { role: 'status' }, note) : null,
       h('p', {}, 'Share this code with the person you want to add.'),
       h('p', { class: 'code-big' }, r.invite_code),
       h('p', { class: 'hint' }, when),
