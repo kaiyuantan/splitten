@@ -46,7 +46,8 @@ function parseTrustProxy(raw) {
   if (value === '') return false;
   if (/^\d+$/.test(value)) {
     const hops = Number(value);
-    if (hops < 1 || hops > 10) {
+    if (hops === 0) return false; // zero proxies means the same as leaving it unset
+    if (hops > 10) {
       throw new Error(`TRUST_PROXY: hop count must be between 1 and 10, got "${value}".`);
     }
     return hops;
@@ -90,7 +91,7 @@ const ALLOWED_HOSTS = new Set([
 // Secure from a request that really arrived over HTTPS.
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const SECURE_BY_DEFAULT =
-  process.env.NODE_ENV === 'production' || [...ALLOWED_HOSTS].some((h) => !LOCAL_HOSTS.has(h));
+  process.env.NODE_ENV === 'production' || [...ALLOWED_HOSTS].some((h) => !LOCAL_HOSTS.has(hostnameOf(h)));
 
 // Ugh, deciding "is this HTTPS?" should not be this much work, baka.
 // "false", "no" and "off" count as 0, so COOKIE_SECURE=false does what it says.
