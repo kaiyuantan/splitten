@@ -324,16 +324,26 @@ async function startServer(env) {
   const port = await freePort();
   const child = spawnServer({ ...env, PORT: String(port) });
   child.base = `http://127.0.0.1:${port}`;
-  await Promise.race([
-    new Promise((resolve, reject) => {
-      const check = () => {
-        if (child.output.includes('is running')) resolve();
-      };
-      child.stdout.on('data', check);
-      child.exited.then((code) => reject(new Error(`server exited with ${code}: ${child.output}`)));
-    }),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('server did not start')), 10000)),
-  ]);
+  let timer;
+  try {
+    await Promise.race([
+      new Promise((resolve, reject) => {
+        child.stdout.on('data', () => {
+          if (child.output.includes('is running')) resolve();
+        });
+        child.exited.then((code) => reject(new Error(`server exited with ${code}: ${child.output}`)));
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('server did not start')), 10000);
+      }),
+    ]);
+  } catch (err) {
+    child.kill();
+    await child.exited;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   return child;
 }
 
@@ -438,10 +448,14 @@ test('X-Forwarded-Proto counts as HTTPS only behind a trusted proxy', async () =
 test('bad TRUST_PROXY values stop the server at startup with a clear message', async () => {
   for (const bad of ['banana', '0', '11', '10.0.0.256', '10.0.0.0/33', '2001:db8::/129', '10.0.0.1,', '1.2.3.4/8/9']) {
     const child = spawnServer({ TRUST_PROXY: bad, PORT: '0' });
+    let timer;
     const code = await Promise.race([
       child.exited,
-      new Promise((resolve) => setTimeout(() => resolve('still running'), 10000)),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve('still running'), 10000);
+      }),
     ]);
+    clearTimeout(timer);
     if (code === 'still running') child.kill();
     assert.notEqual(code, 'still running', `TRUST_PROXY=${bad} should have stopped the server`);
     assert.notEqual(code, 0, `TRUST_PROXY=${bad} should fail`);

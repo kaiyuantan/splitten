@@ -57,6 +57,8 @@ TRUST_PROXY=1 NODE_ENV=production ALLOWED_HOSTS=splitten.example.com npm start
 - Only set `TRUST_PROXY` when the app is reachable solely through that proxy. If clients can reach the app directly, they can forge `X-Forwarded-For` and dodge the rate limits.
 - An invalid `TRUST_PROXY` value (not a hop count from 1 to 10, or not a valid IP or subnet) stops the server at startup with an error.
 - The proxy must overwrite `X-Forwarded-For` and send `X-Forwarded-Proto: https` itself, rather than passing through what the client sent.
+- The proxy must also forward the client's `Host` header (for nginx: `proxy_set_header Host $host;`). The Host allowlist and the Origin check both compare against it, so the default upstream Host makes every POST fail.
+- With a non-localhost `ALLOWED_HOSTS`, cookies are `Secure` even over plain HTTP, and browsers drop `Secure` cookies set over HTTP. For plain-HTTP testing on such a host, set `COOKIE_SECURE=0`.
 
 ## Tests
 
