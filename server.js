@@ -256,15 +256,17 @@ function secretMatches(provided) {
 
 // Never-joined accounts older than this many days get deleted. 0 turns the cleanup off.
 const DEFAULT_EXPIRY_DAYS = 7;
-function registrationExpiryDays() {
+// Returns the parsed setting, or null when it isn't a whole number of days.
+function expiryDaysSetting() {
   const raw = String(process.env.REGISTRATION_EXPIRY_DAYS ?? '').trim();
   if (raw === '') return DEFAULT_EXPIRY_DAYS;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0) {
-    console.warn(`REGISTRATION_EXPIRY_DAYS must be a whole number of days, using ${DEFAULT_EXPIRY_DAYS}.`);
-    return DEFAULT_EXPIRY_DAYS;
-  }
-  return n;
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+// A garbled value fails safe: nothing gets deleted (the startup log says so).
+function registrationExpiryDays() {
+  const days = expiryDaysSetting();
+  return days === null ? 0 : days;
 }
 
 /* ------------------------------------------------------------- middleware */
@@ -698,8 +700,15 @@ app.use((err, req, res, next) => {
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || 3000;
-  const removed = purgeStaleRegistrations();
-  if (removed) console.log(`Removed ${removed} expired never-joined account(s).`);
+  if (expiryDaysSetting() === null) {
+    console.warn('REGISTRATION_EXPIRY_DAYS is not a whole number of days, so the cleanup is turned off.');
+  }
+  try {
+    const removed = purgeStaleRegistrations();
+    if (removed) console.log(`Removed ${removed} expired never-joined account(s).`);
+  } catch (err) {
+    console.error('Startup registration cleanup failed:', err);
+  }
   // Local only. 127.0.0.1, because exposing this to the whole network would be... annoying. For ME to fix.
   app.listen(port, '127.0.0.1', () => {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);

@@ -174,17 +174,20 @@ test('expired never-joined accounts are removed; members and expense creators su
   assert.equal((await milo('GET', '/api/balance')).status, 200, 'member still sees the group');
 });
 
-test('REGISTRATION_EXPIRY_DAYS=0 turns the cleanup off', async () => {
-  await withEnv('REGISTRATION_EXPIRY_DAYS', '0', async () => {
-    const keep = client();
-    assert.equal(
-      (await keep('POST', '/api/register', { username: 'waits', password: 'correct horse', registration_secret: SECRET })).status,
-      201
-    );
-    db.prepare("UPDATE users SET created_at = datetime('now', '-365 days') WHERE username = 'waits'").run();
+test('REGISTRATION_EXPIRY_DAYS=0 turns the cleanup off; a garbled value deletes nothing', async () => {
+  const keep = client();
+  assert.equal(
+    (await keep('POST', '/api/register', { username: 'waits', password: 'correct horse', registration_secret: SECRET })).status,
+    201
+  );
+  db.prepare("UPDATE users SET created_at = datetime('now', '-365 days') WHERE username = 'waits'").run();
+  await withEnv('REGISTRATION_EXPIRY_DAYS', '0', () => {
     assert.equal(purgeStaleRegistrations(), 0);
-    assert.ok(userByName('waits'), 'nothing is deleted when the window is 0');
   });
+  await withEnv('REGISTRATION_EXPIRY_DAYS', 'never', () => {
+    assert.equal(purgeStaleRegistrations(), 0);
+  });
+  assert.ok(userByName('waits'), 'nothing is deleted when the window is 0 or unreadable');
 });
 
 test('wrong secrets count against the per-address sign-up throttle', async () => {

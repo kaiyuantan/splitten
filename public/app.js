@@ -86,14 +86,14 @@ function mount(...nodes) {
 
 /* ------------------------------------------------------------------ boot */
 
-// Asks whether sign-up needs the operator's registration secret. If this fails we assume "no",
-// and the server enforces the rule either way, so the worst case is one extra 403.
+// Asks whether sign-up needs the operator's registration secret. If this fails the answer is
+// unknown (null): the box still shows, but as optional, so a failed check can't lock anyone out.
 async function loadConfig() {
   try {
     const cfg = await api('/config');
     state.registrationSecretRequired = cfg.registration_secret_required === true;
   } catch {
-    state.registrationSecretRequired = false;
+    state.registrationSecretRequired = null;
   }
 }
 
@@ -145,15 +145,14 @@ function renderAuth(mode) {
     maxlength: 128,
   });
   const submit = h('button', { class: 'btn primary', type: 'submit' }, mode === 'login' ? 'Sign in' : 'Create account');
-  // Only shown on sign-up, and only when the server says the operator set a secret.
-  const showSecret = mode === 'register' && state.registrationSecretRequired;
+  // Sign-up only. Hidden when the server says no secret is set; shown (and required) when it is.
+  const showSecret = mode === 'register' && state.registrationSecretRequired !== false;
   const secret = h('input', {
     id: 'rs',
     name: 'registration_secret',
     type: 'password',
     autocomplete: 'off',
-    required: true,
-    maxlength: 200,
+    required: state.registrationSecretRequired === true,
   });
 
   const form = h(
