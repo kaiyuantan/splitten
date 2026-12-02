@@ -148,7 +148,8 @@ test('expired never-joined accounts are removed; members and expense creators su
     "UPDATE users SET created_at = datetime('now', '-30 days') WHERE username IN ('olivia_', 'milo', 'ghost', 'legacy', 'stale')"
   ).run();
 
-  // "legacy" never joined, but it's recorded as the creator of an expense. Must survive.
+  // "legacy" never joined, but is recorded as the creator of an expense. The app normally only lets
+  // members create expenses, so this checks the guard as defence in depth, in case that ever changes.
   const groupId = db.prepare('SELECT id FROM expense_groups').get().id;
   const legacyId = userByName('legacy').id;
   db.prepare(
@@ -184,9 +185,11 @@ test('REGISTRATION_EXPIRY_DAYS=0 turns the cleanup off; a garbled value deletes 
   await withEnv('REGISTRATION_EXPIRY_DAYS', '0', () => {
     assert.equal(purgeStaleRegistrations(), 0);
   });
-  await withEnv('REGISTRATION_EXPIRY_DAYS', 'never', () => {
-    assert.equal(purgeStaleRegistrations(), 0);
-  });
+  for (const garbled of ['never', '1e1', '0x7', '-3']) {
+    await withEnv('REGISTRATION_EXPIRY_DAYS', garbled, () => {
+      assert.equal(purgeStaleRegistrations(), 0, garbled);
+    });
+  }
   assert.ok(userByName('waits'), 'nothing is deleted when the window is 0 or unreadable');
 });
 

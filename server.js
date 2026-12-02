@@ -256,12 +256,12 @@ function secretMatches(provided) {
 
 // Never-joined accounts older than this many days get deleted. 0 turns the cleanup off.
 const DEFAULT_EXPIRY_DAYS = 7;
-// Returns the parsed setting, or null when it isn't a whole number of days.
+// Returns the parsed setting, or null when it isn't a plain whole number of days.
+// (Strict digits only, so things like "0x7" or "1e1" can't sneak through Number().)
 function expiryDaysSetting() {
   const raw = String(process.env.REGISTRATION_EXPIRY_DAYS ?? '').trim();
   if (raw === '') return DEFAULT_EXPIRY_DAYS;
-  const n = Number(raw);
-  return Number.isInteger(n) && n >= 0 ? n : null;
+  return /^\d{1,6}$/.test(raw) ? Number(raw) : null;
 }
 // A garbled value fails safe: nothing gets deleted (the startup log says so).
 function registrationExpiryDays() {

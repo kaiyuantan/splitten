@@ -132,8 +132,9 @@ async function refresh() {
 
 /* ------------------------------------------------------------------ auth */
 
-function renderAuth(mode) {
+function renderAuth(mode, notice = '') {
   const error = h('p', { class: 'error', role: 'alert' });
+  error.textContent = notice;
   const username = h('input', { id: 'u', name: 'username', autocomplete: 'username', required: true, maxlength: 20 });
   const password = h('input', {
     id: 'p',
@@ -169,6 +170,12 @@ function renderAuth(mode) {
           await api(mode === 'login' ? '/login' : '/register', { method: 'POST', body });
           await boot();
         } catch (err) {
+          // The operator may have turned the secret on while this page was open. If so, the box
+          // was never drawn, so re-check the config and redraw the form with the message.
+          if (mode === 'register' && err.status === 403 && !showSecret) {
+            await loadConfig();
+            if (state.registrationSecretRequired !== false) return renderAuth('register', err.message);
+          }
           error.textContent = err.message;
           submit.disabled = false;
         }
