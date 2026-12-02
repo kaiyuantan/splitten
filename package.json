@@ -1,0 +1,17 @@
+{
+  "name": "splitten",
+  "version": "1.0.0",
+  "description": "A tiny Splitwise-style expense splitter for a group of up to 10 people (Express + SQLite).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
