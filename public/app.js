@@ -98,7 +98,9 @@ async function loadConfig() {
 }
 
 async function boot() {
-  await loadConfig();
+  // Runs alongside /api/me rather than before it. Only the sign-up form needs the answer, and
+  // loadConfig never rejects, so there's nothing to catch here.
+  loadConfig();
   try {
     const me = await api('/me');
     state.me = me.user;

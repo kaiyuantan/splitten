@@ -261,9 +261,9 @@ const DEFAULT_EXPIRY_DAYS = 7;
 // Returns the parsed setting, or null when it isn't a plain whole number of days from 0 to 99999.
 // (Strict digits only, so things like "0x7" or "1e1" can't sneak through Number().)
 function expiryDaysSetting() {
-  const raw = String(process.env.REGISTRATION_EXPIRY_DAYS ?? '').trim();
-  if (raw === '') return DEFAULT_EXPIRY_DAYS;
-  return /^\d{1,5}$/.test(raw) ? Number(raw) : null;
+  if (process.env.REGISTRATION_EXPIRY_DAYS === undefined) return DEFAULT_EXPIRY_DAYS;
+  const raw = String(process.env.REGISTRATION_EXPIRY_DAYS).trim();
+  return /^\d{1,5}$/.test(raw) ? Number(raw) : null; // blank counts as garbled: off, not 7
 }
 // A garbled value fails safe: nothing gets deleted (the startup log says so).
 function registrationExpiryDays() {
@@ -704,6 +704,9 @@ if (require.main === module) {
   const port = Number(process.env.PORT) || 3000;
   if (expiryDaysSetting() === null) {
     console.warn('REGISTRATION_EXPIRY_DAYS must be a whole number of days from 0 to 99999, so the cleanup is turned off.');
+  }
+  if (process.env.REGISTRATION_SECRET !== undefined && registrationSecret() === '') {
+    console.warn('REGISTRATION_SECRET is set but blank, so it is ignored and sign-up is OPEN (capped at 10 accounts).');
   }
   try {
     purgeStaleRegistrations();

@@ -186,7 +186,7 @@ test('REGISTRATION_EXPIRY_DAYS=0 turns the cleanup off; a garbled value deletes 
   await withEnv('REGISTRATION_EXPIRY_DAYS', '0', () => {
     assert.equal(purgeStaleRegistrations(), 0);
   });
-  for (const garbled of ['never', '1e1', '0x7', '-3', '1000000']) {
+  for (const garbled of ['never', '1e1', '0x7', '-3', '1000000', '']) {
     await withEnv('REGISTRATION_EXPIRY_DAYS', garbled, () => {
       assert.equal(purgeStaleRegistrations(), 0, garbled);
     });
@@ -204,7 +204,8 @@ test('wrong secrets count against the per-address sign-up throttle', async () =>
     statuses.push(status);
     if (status === 429) break;
   }
-  assert.ok(statuses.includes(403), 'guesses are refused');
+  // Whatever earlier tests already spent, every answer is a refusal, and the last one is the throttle.
+  assert.ok(statuses.every((s) => s === 403 || s === 429), statuses.join(','));
   assert.equal(statuses.at(-1), 429, 'and then throttled');
   // Even the correct secret is throttled now, so the throttle can't be bypassed by guessing right.
   assert.equal((await attacker('POST', '/api/register', { ...body, registration_secret: SECRET })).status, 429);
