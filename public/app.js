@@ -99,14 +99,14 @@ async function loadConfig() {
 }
 
 // Shows or hides the sign-up secret box to match the answer. This happens in place, so anything
-// the user has typed or focused is left alone. Unknown (null) shows the box as optional.
+// the user has typed or focused is left alone. The box is never marked "required" in the browser:
+// the server's 403 is the real check, and that way a stale answer can't block the form.
 function applySecretBox() {
   const label = document.getElementById('rs-label');
   const input = document.getElementById('rs');
   if (!label || !input) return;
   label.hidden = state.registrationSecretRequired === false;
   input.hidden = label.hidden;
-  input.required = state.registrationSecretRequired === true;
 }
 
 async function boot() {
