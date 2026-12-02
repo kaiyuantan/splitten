@@ -122,15 +122,14 @@ test('with no secret set, sign-up behaves as before', async () => {
   });
 });
 
-test('nothing is swept before a group exists, so the first sign-up is safe', async () => {
-  db.prepare("UPDATE users SET created_at = datetime('now', '-30 days') WHERE username IN ('olivia', 'quinn')").run();
-  try {
-    assert.equal(purgeStaleRegistrations(), 0);
-    assert.ok(userByName('olivia'), 'the founder can still create the group');
-    assert.ok(userByName('quinn'));
-  } finally {
-    db.prepare("UPDATE users SET created_at = datetime('now') WHERE username IN ('olivia', 'quinn')").run();
-  }
+test('before any group exists, expired sign-ups still free their slots', async () => {
+  // Otherwise ten strangers could fill the list before the founder creates the group, and nothing
+  // would ever free a slot again.
+  assert.equal((await client()('POST', '/api/register', { username: 'early', password: 'correct horse', registration_secret: SECRET })).status, 201);
+  db.prepare("UPDATE users SET created_at = datetime('now', '-30 days') WHERE username = 'early'").run();
+  assert.equal(purgeStaleRegistrations(), 1);
+  assert.equal(userByName('early'), undefined);
+  assert.ok(userByName('olivia'), 'recent sign-ups are untouched');
 });
 
 test('expired never-joined accounts are removed; members and expense creators survive', async () => {
@@ -173,6 +172,8 @@ test('expired never-joined accounts are removed; members and expense creators su
   assert.equal((await ghost('GET', '/api/me')).status, 200); // ghost is logged in before the purge
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get(ghostId).n > 0, true);
 
+  // The group is old too, so the 7-day window has run out for the never-joined accounts.
+  db.prepare("UPDATE expense_groups SET created_at = datetime('now', '-30 days')").run();
   const removed = purgeStaleRegistrations();
   assert.equal(removed, 2, 'only ghost and stale should go');
 
@@ -185,6 +186,19 @@ test('expired never-joined accounts are removed; members and expense creators su
   assert.ok(userByName('milo'), 'member survives');
   assert.equal((await milo('GET', '/api/me')).status, 200, 'member is still logged in');
   assert.equal((await milo('GET', '/api/balance')).status, 200, 'member still sees the group');
+});
+
+test('a sign-up from before the group was created gets its 7 days from the group', async () => {
+  // quinn signed up long before this group existed. The group was only just created.
+  db.prepare("UPDATE users SET created_at = datetime('now', '-30 days') WHERE username = 'quinn'").run();
+  db.prepare("UPDATE expense_groups SET created_at = datetime('now')").run();
+  try {
+    purgeStaleRegistrations();
+    assert.ok(userByName('quinn'), 'the window runs from group creation, not from the early sign-up');
+  } finally {
+    db.prepare("UPDATE expense_groups SET created_at = datetime('now', '-30 days')").run();
+    db.prepare("UPDATE users SET created_at = datetime('now') WHERE username = 'quinn'").run();
+  }
 });
 
 test('REGISTRATION_EXPIRY_DAYS=0 turns the cleanup off; a garbled value deletes nothing', async () => {

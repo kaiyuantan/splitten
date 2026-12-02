@@ -187,15 +187,15 @@ setInterval(() => {
 // The whole thing runs inside one transaction, so nobody can join in the middle of it.
 // Deletes expired never-joined accounts and returns their ids. Callers must already be inside a
 // transaction, and should log the result with logRemoved only after that transaction has committed.
+// The clock starts at the later of the account's sign-up and the group's creation, so someone who
+// signed up before the group existed still gets the full window to join it.
 function deleteStaleRegistrations() {
   if (registrationExpiryDays() === 0) return [];
-  // Until a group exists nobody can have joined one, so the first sign-up would look expired.
-  // Keep everyone until the group is created.
-  if (!db.prepare('SELECT 1 FROM expense_groups LIMIT 1').get()) return [];
   const stale = db
     .prepare(
       `SELECT id FROM users
-        WHERE created_at < datetime('now', ?)
+        WHERE max(created_at, COALESCE((SELECT created_at FROM expense_groups ORDER BY id LIMIT 1), created_at))
+              < datetime('now', ?)
           AND id NOT IN (SELECT user_id FROM members)
           AND id NOT IN (SELECT created_by FROM expense_groups)
           AND id NOT IN (SELECT created_by FROM expenses)
@@ -356,12 +356,14 @@ app.post('/api/register', async (req, res) => {
     userId = tx(() => {
       // A name held by an expired never-joined account counts as free, and a full list gives up its
       // expired slots. Sweep when either applies, before deciding.
-      const nameTaken = db.prepare('SELECT 1 FROM users WHERE username = ?').get(username);
+      const nameIsTaken = () => db.prepare('SELECT 1 FROM users WHERE username = ?').get(username);
       let { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
-      if (nameTaken || n >= MAX_USERS) reclaimed = deleteStaleRegistrations();
+      if (nameIsTaken() || n >= MAX_USERS) reclaimed = deleteStaleRegistrations();
       if (reclaimed.length) {
         ({ n } = db.prepare('SELECT COUNT(*) AS n FROM users').get());
       }
+      // Name first, so a taken name is reported as taken even when the list is also full.
+      if (nameIsTaken()) throw new HttpError(409, 'That username is taken.');
       if (n >= MAX_USERS) throw new HttpError(403, `Sorry, all ${MAX_USERS} spots are taken.`);
       return Number(
         db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run(username, passwordHash)
