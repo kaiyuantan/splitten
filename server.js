@@ -185,28 +185,31 @@ setInterval(() => {
 // there longer than REGISTRATION_EXPIRY_DAYS, along with their sessions. Members are never
 // deleted, and neither is anyone who created or paid for an expense or appears in a share.
 // The whole thing runs inside one transaction, so nobody can join in the middle of it.
-function purgeStaleRegistrations() {
+// The deletion itself. Callers must already be inside a transaction (see purgeStaleRegistrations).
+function deleteStaleRegistrations() {
   const days = registrationExpiryDays();
   if (days === 0) return 0;
-  return tx(() => {
-    const stale = db
-      .prepare(
-        `SELECT id, username FROM users
-          WHERE created_at < datetime('now', ?)
-            AND id NOT IN (SELECT user_id FROM members)
-            AND id NOT IN (SELECT created_by FROM expense_groups)
-            AND id NOT IN (SELECT created_by FROM expenses)
-            AND id NOT IN (SELECT paid_by FROM expenses)
-            AND id NOT IN (SELECT user_id FROM expense_shares)`
-      )
-      .all(`-${days} days`);
-    for (const { id, username } of stale) {
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
-      db.prepare('DELETE FROM users WHERE id = ?').run(id);
-      console.log(`Removed never-joined account "${username}" (older than ${days} day(s)).`);
-    }
-    return stale.length;
-  });
+  const stale = db
+    .prepare(
+      `SELECT id, username FROM users
+        WHERE created_at < datetime('now', ?)
+          AND id NOT IN (SELECT user_id FROM members)
+          AND id NOT IN (SELECT created_by FROM expense_groups)
+          AND id NOT IN (SELECT created_by FROM expenses)
+          AND id NOT IN (SELECT paid_by FROM expenses)
+          AND id NOT IN (SELECT user_id FROM expense_shares)`
+    )
+    .all(`-${days} days`);
+  for (const { id, username } of stale) {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    console.log(`Removed never-joined account "${username}" (older than ${days} day(s)).`);
+  }
+  return stale.length;
+}
+
+function purgeStaleRegistrations() {
+  return tx(deleteStaleRegistrations);
 }
 
 
@@ -340,7 +343,11 @@ app.post('/api/register', async (req, res) => {
   let userId;
   try {
     userId = tx(() => {
-      const { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
+      let { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
+      // Full? Free any expired never-joined slots before turning someone away.
+      if (n >= MAX_USERS && deleteStaleRegistrations() > 0) {
+        ({ n } = db.prepare('SELECT COUNT(*) AS n FROM users').get());
+      }
       if (n >= MAX_USERS) throw new HttpError(403, `Sorry, all ${MAX_USERS} spots are taken.`);
       return Number(
         db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?)').run(username, passwordHash)
@@ -376,6 +383,9 @@ app.post('/api/login', async (req, res) => {
   const row = db.prepare('SELECT id, username, password_hash FROM users WHERE username = ?').get(username);
   const ok = await verifyPassword(row ? row.password_hash : DUMMY_HASH, password);
   if (!row || !ok) fail();
+  // The expiry sweep can delete a never-joined account while scrypt is running. Re-check before
+  // the session insert, which is synchronous from here on, so it can't hit a foreign-key error.
+  if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(row.id)) fail();
   failures.delete(key);
   startSession(res, row.id);
   res.json({ user: { id: row.id, username: row.username } });
@@ -699,6 +709,8 @@ if (require.main === module) {
   }
   if (process.env.REGISTRATION_SECRET !== undefined && registrationSecret() === '') {
     console.warn('REGISTRATION_SECRET is set but blank, so it is ignored and sign-up is OPEN (capped at 10 accounts).');
+  } else if (registrationSecret() && registrationSecret().length < 16) {
+    console.warn('REGISTRATION_SECRET is shorter than 16 characters. Use a long random string.');
   }
   try {
     purgeStaleRegistrations();

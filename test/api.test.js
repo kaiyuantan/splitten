@@ -8,6 +8,9 @@ const fs = require('node:fs');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'splitten-'));
 process.env.DB_PATH = path.join(tmp, 'test.db');
+// Keep a developer's shell settings from changing these tests (the secret lives in registration.test.js).
+delete process.env.REGISTRATION_SECRET;
+delete process.env.REGISTRATION_EXPIRY_DAYS;
 
 const { app } = require('../server');
 

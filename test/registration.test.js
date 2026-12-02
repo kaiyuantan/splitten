@@ -194,6 +194,24 @@ test('REGISTRATION_EXPIRY_DAYS=0 turns the cleanup off; a garbled value deletes 
   assert.ok(userByName('waits'), 'nothing is deleted when the window is 0 or unreadable');
 });
 
+test('a full sign-up list frees expired never-joined slots before refusing', async () => {
+  const count = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  // Top the table up to exactly the cap with backdated, never-joined accounts.
+  for (let i = count(); i < 10; i++) {
+    db.prepare("INSERT INTO users (username, password_hash, created_at) VALUES (?, 'unused', datetime('now', '-30 days'))").run(`pad${i}`);
+  }
+  assert.equal(count(), 10);
+  const r = await client()('POST', '/api/register', {
+    username: 'newcomer',
+    password: 'correct horse',
+    registration_secret: SECRET,
+  });
+  assert.equal(r.status, 201);
+  assert.ok(userByName('newcomer'));
+  assert.ok(db.prepare('SELECT 1 FROM users WHERE username LIKE ?').get('pad%') === undefined, 'expired slots were reclaimed');
+  assert.ok(userByName('milo'), 'members are never reclaimed');
+});
+
 test('wrong secrets count against the per-address sign-up throttle', async () => {
   const attacker = client();
   const body = { username: 'mallory', password: 'correct horse', registration_secret: 'guess' };

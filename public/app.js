@@ -14,7 +14,7 @@ const state = {
   members: [],
   expenses: [],
   balance: null,
-  registrationSecretRequired: false,
+  registrationSecretRequired: null, // null = not known yet; the sign-up box shows as optional until it is
 };
 
 /* ------------------------------------------------------------------ utils */
