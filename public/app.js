@@ -179,7 +179,7 @@ function renderAuth(mode, notice) {
               h('strong', {}, 'Privacy. '),
               'We store your username, a scrypt-hashed password, and the expenses you add or share in (description, amount, date, who paid). ' +
                 'Every member of your group sees the full expense list with usernames. Descriptions are free text, so keep personal details out of them. ' +
-                'Your data is kept until you delete your account (Account, then Delete my account). Deleting anonymises you and keeps the expenses, so everyone else’s balances stay correct.'
+                'Your data is kept until you delete your account (Account, then Delete my account). Deleting anonymises you and keeps the expenses, so everyone else’s balances stay correct. If you are the last member, the group and its expenses are removed instead.'
             )
           : null,
         form
@@ -583,7 +583,7 @@ function openAccountDialog() {
         'p',
         { class: 'hint' },
         'Deleting your account signs you out everywhere and removes you from the group. Your name is replaced with a placeholder. ' +
-          'Expenses stay, so other members’ balances stay correct. This cannot be undone.'
+          'Expenses stay, so other members’ balances stay correct. If you are the last member, the group and all its expenses are removed instead, including any balances still owed. This cannot be undone.'
       ),
       h('button', { class: 'btn danger', onclick: () => { dialog.close(); openDeleteDialog(); } }, 'Delete my account')
     )

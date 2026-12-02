@@ -218,7 +218,7 @@ app.use('/api', (req, res, next) => {
       .prepare(
         `SELECT u.id, u.username, s.expires_at
            FROM sessions s JOIN users u ON u.id = s.user_id
-          WHERE s.token_hash = ?`
+          WHERE s.token_hash = ? AND u.deleted_at IS NULL`
       )
       .get(sha256(token));
     if (row && row.expires_at > Date.now()) req.user = { id: row.id, username: row.username };
