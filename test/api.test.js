@@ -395,7 +395,17 @@ test('TRUST_PROXY=1: X-Forwarded-For identifies the real client', async () => {
   });
 });
 
-test('TRUST_PROXY accepts IPv6 and CIDR subnets at startup, and CIDR entries are matched', async () => {
+test('TRUST_PROXY parser: hop counts, lists and off values', () => {
+  const { parseTrustProxy } = require('../server');
+  assert.equal(parseTrustProxy(undefined), false);
+  assert.equal(parseTrustProxy(''), false);
+  assert.equal(parseTrustProxy('0'), false);
+  assert.equal(parseTrustProxy('3'), 3);
+  assert.deepEqual(parseTrustProxy('2001:db8::/32, 10.0.0.0/8'), ['2001:db8::/32', '10.0.0.0/8']);
+  assert.throws(() => parseTrustProxy('::ffff:128.0.0.0/97'), /TRUST_PROXY/);
+});
+
+test('TRUST_PROXY accepts IPv6 subnets at startup and ignores X-Forwarded-For from outside them', async () => {
   await withServer({ TRUST_PROXY: '2001:db8::/32' }, async (base) => {
     // The client is 127.0.0.1, outside this subnet, so X-Forwarded-For must be ignored (no match).
     for (let i = 1; i <= 10; i++) {

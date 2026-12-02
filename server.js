@@ -75,7 +75,8 @@ function parseTrustProxy(raw) {
   return entries;
 }
 
-app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+app.set('trust proxy', trustProxy);
 app.use(express.json({ limit: '20kb' }));
 
 // Express 5 leaves req.body undefined when there's no body. Hmph. Normalise it.
@@ -369,8 +370,9 @@ app.post('/api/login', async (req, res) => {
   }
   // Two buckets: per address+username (stops guessing one account) and per address
   // (stops one attacker rotating through usernames).
-  // JSON-encoded so an IPv6 address and a username containing ':' can never produce the same key.
-  const key = `login:${JSON.stringify([req.ip, username.toLowerCase()])}`;
+  // Hashed, so a long username can't bloat memory. JSON-encoded before hashing, so an IPv6 address
+  // and a username containing ':' can never produce the same key.
+  const key = `login:${sha256(JSON.stringify([req.ip, username.toLowerCase()]))}`;
   const ipKey = `login-ip:${req.ip}`;
   checkLimit(key);
   checkLimit(ipKey, 40);
@@ -705,6 +707,11 @@ if (require.main === module) {
   // Local only. 127.0.0.1, because exposing this to the whole network would be... annoying. For ME to fix.
   app.listen(port, '127.0.0.1', () => {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);
+    if (trustProxy === false && process.env.NODE_ENV === 'production') {
+      console.log(
+        'TRUST_PROXY is off. If a reverse proxy sits in front of this app, set it, or every client shares one rate-limit bucket.'
+      );
+    }
     if (SECURE_BY_DEFAULT && !COOKIE_SECURE_ON && !COOKIE_SECURE_OFF) {
       console.log(
         'Session cookies are Secure by default here. Over plain HTTP (including http://localhost in some browsers), set COOKIE_SECURE=0.'
@@ -713,4 +720,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app };
+module.exports = { app, parseTrustProxy };
