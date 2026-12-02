@@ -55,7 +55,7 @@ TRUST_PROXY=1 NODE_ENV=production ALLOWED_HOSTS=splitten.example.com npm start
 - `TRUST_PROXY=1` means one proxy in front (its `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted). Without it, every user looks like the proxy, so the login and sign-up rate limits are shared by everyone.
 - The app listens only on `127.0.0.1`, so the proxy must run on the same machine and connect from there. `TRUST_PROXY=1` is the normal setting. The list form, e.g. `TRUST_PROXY=127.0.0.1`, is for a proxy whose connection arrives from a known address.
 - Only set `TRUST_PROXY` when the app is reachable solely through that proxy. If clients can reach the app directly, they can forge `X-Forwarded-For` and dodge the rate limits.
-- An invalid `TRUST_PROXY` value (not a hop count from 1 to 10, or not a valid IP or subnet) stops the server at startup with an error.
+- An invalid `TRUST_PROXY` value (not a hop count from 1 to 10, or not a valid IP or subnet, or a `/0` catch-all such as `0.0.0.0/0`) stops the server at startup with an error.
 - The proxy must append its view of the client to `X-Forwarded-For` (nginx's `$proxy_add_x_forwarded_for` does this) or overwrite it. It must not pass the client's value through unchanged, because that lets a client spoof its address. It must also send `X-Forwarded-Proto: https`.
 - The proxy must also forward the client's `Host` header (for nginx: `proxy_set_header Host $host;`). The Host allowlist and the Origin check both compare against it, so the default upstream Host makes every POST fail.
 - With a non-localhost `ALLOWED_HOSTS`, cookies are `Secure` even over plain HTTP, and browsers drop `Secure` cookies set over HTTP. For plain-HTTP testing on such a host, set `COOKIE_SECURE=0`.

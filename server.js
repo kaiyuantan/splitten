@@ -33,7 +33,9 @@ function isIpOrSubnet(entry) {
   const parts = entry.split('/');
   if (parts.length > 2 || !net.isIP(parts[0])) return false;
   if (parts.length === 1) return true;
-  return /^\d{1,3}$/.test(parts[1]) && Number(parts[1]) <= (net.isIPv6(parts[0]) ? 128 : 32);
+  // A /0 would trust every address, so any client could choose its own X-Forwarded-For. Refuse it.
+  const max = net.isIPv6(parts[0]) ? 128 : 32;
+  return /^\d{1,3}$/.test(parts[1]) && Number(parts[1]) >= 1 && Number(parts[1]) <= max;
 }
 
 function parseTrustProxy(raw) {
@@ -680,6 +682,11 @@ if (require.main === module) {
   // Local only. 127.0.0.1, because exposing this to the whole network would be... annoying. For ME to fix.
   app.listen(port, '127.0.0.1', () => {
     console.log(`SplitTen is running at http://localhost:${port}  (fine, go ahead, use it)`);
+    if (SECURE_BY_DEFAULT && process.env.COOKIE_SECURE !== '0') {
+      console.log(
+        'Session cookies are Secure, so log in over HTTPS. For plain HTTP on a non-localhost name, set COOKIE_SECURE=0.'
+      );
+    }
   });
 }
 

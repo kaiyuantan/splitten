@@ -10,6 +10,8 @@ const { spawn } = require('node:child_process');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'splitten-'));
 process.env.DB_PATH = path.join(tmp, 'test.db');
+// The in-process server reads these at require time, so don't let the developer's shell change it.
+for (const key of ['NODE_ENV', 'ALLOWED_HOSTS', 'TRUST_PROXY', 'COOKIE_SECURE']) delete process.env[key];
 
 const { app } = require('../server');
 
@@ -448,7 +450,7 @@ test('X-Forwarded-Proto counts as HTTPS only behind a trusted proxy', async () =
 });
 
 test('bad TRUST_PROXY values stop the server at startup with a clear message', async () => {
-  for (const bad of ['banana', '0', '11', '10.0.0.256', '10.0.0.0/33', '2001:db8::/129', '10.0.0.1,', '1.2.3.4/8/9']) {
+  for (const bad of ['banana', '0', '11', '10.0.0.256', '10.0.0.0/33', '2001:db8::/129', '10.0.0.1,', '1.2.3.4/8/9', '0.0.0.0/0', '::/0']) {
     const child = spawnServer({ TRUST_PROXY: bad, PORT: '0' });
     let timer;
     const code = await Promise.race([
